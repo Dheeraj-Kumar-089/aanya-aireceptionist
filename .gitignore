@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Build outputs
+dist/
+build/
+
+# Logs and local DB state
+*.log
+.dynamodb/
+
+
+bolna/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
