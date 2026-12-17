@@ -1,66 +1,56 @@
-# Aanya
+# Aanya Winter Care Receptionist (with livelyLife)
 
-This repository contains the Lively Life React/TypeScript frontend and the
-existing Aanya receptionist backend. The frontend uses Supabase directly; it
-is not currently connected to the Aanya backend. The backend's routes and
-business logic are unchanged and use AWS DynamoDB for storage.
+## What Has Been Done
+* **Frontend (`frontend/`):** The **livelyLife** app is now in place and connected to **Supabase** for user accounts and wellness features.
+* **Backend (`backend/`):** The existing **Aanya Receptionist** backend is unchanged and still built for **AWS DynamoDB** (clinic schedules, doctor slots, bookings, call logs, and triage escalations).
 
-## Frontend: Lively Life
 
-Requirements: Node.js and pnpm 9 or later.
+---
 
-```sh
-cd frontend
-cp .env.example .env.local
-# Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env.local.
-pnpm install --frozen-lockfile
-pnpm dev
-```
+## How the Two Parts Work Together
+To finish quickly for the **Amazon Winter Hack**, we are keeping both databases separate:
+* **Supabase** stays with `frontend/` (login, user profiles, wellness features).
+* **AWS DynamoDB** stays with `backend/` (doctors, slots, bookings, call logs, and triage).
+* The frontend will simply call the **Aanya backend API** for clinic triage and booking.
 
-Vite starts on port 8080. To create a production build, run `pnpm build` from
-`frontend/`. See [`frontend/README.md`](frontend/README.md) for more detail.
+---
 
-## Backend: Aanya receptionist
+## What to Do Next (Based on What You Already Have)
 
-The backend uses AWS DynamoDB via the AWS SDK v3. It does not use a SQL
-connection string or require an RDS instance. From the repository root, copy
-the example configuration and start DynamoDB Local:
+### 1. AWS & DynamoDB Setup
+* **If AWS & DynamoDB tables are already set up:**
+  * **Do:** Reuse your existing AWS account, region, and tables. Point the backend’s environment settings to them.
+  * **Don’t:** Do not recreate tables, overwrite existing data, or rewrite the backend routes/logic.
+* **If you need a fresh AWS database:**
+  * **Do:** Create a fresh DynamoDB setup in AWS, initialize the required tables (`Doctors`, `Slots`, `Bookings`, `CallLogs`, `Advisories`), and point the backend settings to that new region/prefix.
+  * **Don’t:** Do not commit any AWS keys or `.env` files to GitHub.
 
-```sh
-cp backend/.env.example backend/.env
-docker compose up -d
-```
+### 2. Backend Hosting & AI Model
+* **If the backend is already deployed on AWS:**
+  * **Do:** Share the live backend API URL with the team and make sure your AI model (Amazon Bedrock) is connected to the triage route.
+  * **Don’t:** Do not rebuild the server from scratch.
+* **If the backend is not deployed yet:**
+  * **Do:** Host the `backend/` folder on AWS, add the environment variables inside the AWS console, and connect the AI triage model.
+  * **Don’t:** Do not put credentials inside the code.
 
-The example selects in-memory storage. To use the local DynamoDB instance,
-set `STORAGE_MODE=dynamodb` and keep
-`DYNAMODB_ENDPOINT=http://localhost:8000` in `backend/.env`. Then run:
+### 3. Connecting Frontend ↔ Backend
+* **If the live AWS API URL is ready:**
+  * **Do:** Connect the frontend’s triage service (`frontend/src/services/triageService.ts`) and booking flow to that live AWS API URL.
+  * **Don’t:** Do not move the DynamoDB clinic tables into Supabase.
+* **If the API URL is not ready yet:**
+  * **Do:** Keep running `frontend/` with Supabase and mock triage data until the backend link is shared.
 
-```sh
-cd backend
-npm install
-npm run db:init
-npm run db:seed # Optional starter data
-npm run dev
-```
+---
 
-### Connect to a fresh AWS DynamoDB setup
+## Clinic Info & Demo Flow to Test
+Once connected, test our main **Amazon Winter Hack** scenario:
+* **Clinic:** Anaya Winter Care Clinic, Delhi
+* **Doctors:** Dr. Ambuj Garg (General Medicine) & Dr. Neeraj Jain (Pulmonology)
+* **Hours:** Mon–Sat, 10:30 AM – 6:00 PM IST
+* **Emergency:** `112` / `108` | **Reception:** `011-0000-0000`
+* **Ramesh Scenario:** Ramesh (68, Delhi, foggy morning) has fever and cough for 2 days. He books a same-day slot, then escalates when he mentions chest pain / breathing trouble.
 
-1. Configure AWS credentials outside the repository (for example with
-   `aws configure`) or use an attached IAM role. Set `AWS_REGION` in
-   `backend/.env` to the region for the new tables.
-2. Set `STORAGE_MODE=dynamodb`, leave `DYNAMODB_ENDPOINT` empty to use the
-   real AWS endpoint, and choose a `TABLE_PREFIX` (default: `Aanya_`).
-3. From `backend/`, run `npm run db:init`. This creates any missing
-   on-demand tables: `Aanya_Doctors`, `Aanya_Slots`, `Aanya_Bookings`,
-   `Aanya_CallLogs`, and `Aanya_Advisories` with the selected prefix.
-   The AWS identity needs permission to list, describe, and create the
-   tables. Run `npm run db:seed` only if starter data is wanted.
+---
 
-See [`backend/README.md`](backend/README.md) for further setup details.
-`docker-compose.yml` provides DynamoDB Local for development.
-
-## Secrets
-
-Use the checked-in `.env.example` files as templates. Keep real `.env` and
-`.env.local` files, API keys, and AWS credentials out of Git; use AWS profiles
-or IAM roles rather than storing AWS credentials in the repository.
+## Important Rule
+* **Never commit** `.env`, `.env.local`, API keys, or AWS credentials to GitHub. Share them privately in team chat or configure them directly in AWS.
