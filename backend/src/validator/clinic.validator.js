@@ -10,11 +10,12 @@ export function validateChatRequest(req, res, next) {
 }
 
 export function validateCreateBooking(req, res, next) {
-  const { patientName, doctorId, slotTime } = req.body || {};
+  const { patientName, slotId, doctorId, slotTime } = req.body || {};
   const errors = [];
   if (!patientName || !String(patientName).trim()) errors.push("patientName is required");
-  if (!doctorId || !String(doctorId).trim()) errors.push("doctorId is required");
-  if (!slotTime || !String(slotTime).trim()) errors.push("slotTime is required");
+  if (!slotId && (!doctorId || !slotTime)) {
+    errors.push("Either slotId or both doctorId and slotTime are required");
+  }
 
   if (errors.length > 0) {
     return res.status(400).json({

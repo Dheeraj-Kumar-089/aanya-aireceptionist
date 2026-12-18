@@ -62,6 +62,8 @@ const SYMPTOM_KEYWORDS_BY_SPECIALTY = {
     "flu",
     "viral",
     "infection",
+    "body ache",
+    "sore throat",
     "bp",
     "blood pressure",
     "hypertension",
@@ -86,6 +88,7 @@ const SYMPTOM_KEYWORDS_BY_SPECIALTY = {
     "purani khansi",
     "wheezing",
     "wheeze",
+    "breathlessness history",
     "respiratory",
     "lung",
     "lungs",
@@ -98,8 +101,9 @@ const SYMPTOM_KEYWORDS_BY_SPECIALTY = {
 };
 
 function getDoctorKeywords(doc) {
+  const dept = doc.department || doc.specialty;
   const base = Array.isArray(doc.conditions) ? doc.conditions : [];
-  const extra = SYMPTOM_KEYWORDS_BY_SPECIALTY[doc.specialty] || [];
+  const extra = SYMPTOM_KEYWORDS_BY_SPECIALTY[dept] || [];
   return [...new Set([...base, ...extra].map((k) => String(k).toLowerCase()))];
 }
 
@@ -123,7 +127,8 @@ export function matchDoctors(doctors, { doctorId, doctorName, specialty, departm
   const deptQ = String(department || specialty || "").trim().toLowerCase();
   if (deptQ) {
     const byDept = doctors.filter((d) => {
-      const matchesSpecialty = d.specialty.toLowerCase().includes(deptQ);
+      const dept = (d.department || d.specialty || "").toLowerCase();
+      const matchesSpecialty = dept.includes(deptQ);
       const matchesCondition = getDoctorKeywords(d).some(
         (kw) => deptQ.includes(kw) || kw.includes(deptQ)
       );
@@ -135,10 +140,18 @@ export function matchDoctors(doctors, { doctorId, doctorName, specialty, departm
   const symptomQ = String(symptom || "").trim().toLowerCase();
   if (symptomQ) {
     const scored = doctors
-      .map((doc) => ({
-        doc,
-        score: getDoctorKeywords(doc).filter((kw) => symptomQ.includes(kw)).length,
-      }))
+      .map((doc) => {
+        const directMatches = (doc.conditions || []).filter((kw) =>
+          symptomQ.includes(String(kw).toLowerCase())
+        ).length;
+        const specialtyMatches = getDoctorKeywords(doc).filter((kw) =>
+          symptomQ.includes(kw)
+        ).length;
+        return {
+          doc,
+          score: directMatches * 2 + specialtyMatches,
+        };
+      })
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score);
 
@@ -155,6 +168,13 @@ export function buildDoctorPreVisitBrief({ patientName, age, symptoms, doctorNam
   const who = age ? `${patientName} (${age}y)` : patientName;
   const issue = (symptoms || "Winter OPD consultation").trim();
   return `${who} · ${issue} · ${doctorName} (${specialty}) @ ${displayTime}`;
+}
+
+export function parseSlotId(slotId) {
+  if (!slotId || !String(slotId).includes("#")) return null;
+  const [doctorId, startTime] = String(slotId).split("#");
+  if (!doctorId || !startTime) return null;
+  return { doctorId, startTime };
 }
 
 export function createClinicService(repo) {
@@ -202,6 +222,8 @@ export function createClinicService(repo) {
     const alreadyResolved =
       existing?.bookingId ||
       existing?.isEmergency ||
+      existing?.outcome === "BOOKED" ||
+      existing?.outcome === "EMERGENCY" ||
       active?.status === "COMPLETED" ||
       active?.status === "ESCALATED";
 
@@ -214,6 +236,7 @@ export function createClinicService(repo) {
       ...(existing || {
         callId,
         createdAt: active?.startedAt || now,
+        startedAt: active?.startedAt || now,
         transcript: [],
       }),
       callerName: existing?.callerName || active?.callerName || "Unknown caller",
@@ -223,12 +246,15 @@ export function createClinicService(repo) {
       summary:
         existing?.summary ||
         `Abnormal mid-call disconnect (${active?.stage || "intake"}): ${reason}`,
+      outcome: "DROPPED",
+      endedAt: now,
       isEmergency: Boolean(existing?.isEmergency),
       callbackNeeded: true,
       disconnectStatus: "ABNORMAL_DISCONNECT",
       disconnectReason: reason,
       language: active?.language || existing?.language || "en-IN",
       updatedAt: now,
+      demo: true,
     };
 
     await repo.saveCallLog(entry);
@@ -248,6 +274,20 @@ export function createClinicService(repo) {
     await repo.saveCallLog(updated);
     eventBus.emitEvent("call:callback_resolved", updated);
     return { success: true, log: updated };
+  }
+
+  async function acknowledgeAlert(callId) {
+    const existing = await repo.getCallLog(callId);
+    if (!existing) return { success: false, error: "Alert not found." };
+    const updated = {
+      ...existing,
+      acknowledged: true,
+      acknowledgedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    await repo.saveCallLog(updated);
+    eventBus.emitEvent("alert:acknowledged", updated);
+    return { success: true, alert: updated };
   }
 
   async function checkAvailability({
@@ -298,15 +338,14 @@ export function createClinicService(repo) {
       )
     );
 
-    // Cap at 2 open slots per matched doctor so voice responses stay crisp.
     const availableSlots = slotLists
       .flatMap((list) =>
         list
           .filter((s) => s.status === "AVAILABLE")
-          .sort((a, b) => a.slotTime.localeCompare(b.slotTime))
+          .sort((a, b) => (a.startTime || a.slotTime).localeCompare(b.startTime || b.slotTime))
           .slice(0, 2)
       )
-      .sort((a, b) => a.slotTime.localeCompare(b.slotTime));
+      .sort((a, b) => (a.startTime || a.slotTime).localeCompare(b.startTime || b.slotTime));
 
     return {
       success: true,
@@ -318,28 +357,40 @@ export function createClinicService(repo) {
   }
 
   async function bookAppointment({
+    slotId,
     patientName,
     age,
     phone,
     doctorId,
     slotTime,
     symptoms,
+    symptomsSummary,
+    language = "en-IN",
     notes,
   }) {
-    if (!patientName || !doctorId || !slotTime) {
+    const parsed = parseSlotId(slotId);
+    const resolvedDoctorId = doctorId || parsed?.doctorId;
+    const resolvedStartTime = slotTime || parsed?.startTime;
+    const resolvedSlotId =
+      slotId ||
+      (resolvedDoctorId && resolvedStartTime
+        ? `${resolvedDoctorId}#${resolvedStartTime}`
+        : null);
+
+    if (!patientName || !resolvedDoctorId || !resolvedStartTime || !resolvedSlotId) {
       return {
         success: false,
-        error: "patientName, doctorId, and slotTime are required.",
+        error: "patientName and either slotId or (doctorId + slotTime) are required.",
       };
     }
 
-    const doctor = await repo.getDoctor(doctorId);
+    const doctor = await repo.getDoctor(resolvedDoctorId);
     if (!doctor) {
-      return { success: false, error: `Doctor ${doctorId} not found.` };
+      return { success: false, error: `Doctor ${resolvedDoctorId} not found.` };
     }
 
     const digest = createHash("sha256")
-      .update(`${phone || patientName}|${doctorId}|${slotTime}`)
+      .update(`${phone || patientName}|${resolvedSlotId}|${Date.now()}`)
       .digest("hex")
       .slice(0, 8)
       .toUpperCase();
@@ -348,41 +399,49 @@ export function createClinicService(repo) {
       timeZone: "Asia/Kolkata",
       hour: "numeric",
       minute: "2-digit",
-    }).format(new Date(slotTime));
+    }).format(new Date(resolvedStartTime));
 
     const cleanName = String(patientName).trim();
     const parsedAge = age ? Number(age) : null;
-    const cleanSymptoms = String(symptoms || "").trim();
+    const cleanSymptoms = String(symptomsSummary || symptoms || "").trim();
+    const department = doctor.department || doctor.specialty;
     const doctorBrief = buildDoctorPreVisitBrief({
       patientName: cleanName,
       age: parsedAge,
       symptoms: cleanSymptoms,
       doctorName: doctor.name,
-      specialty: doctor.specialty,
+      specialty: department,
       displayTime,
     });
 
     const booking = {
       bookingId: `AANYA-${digest}`,
+      slotId: resolvedSlotId,
       patientName: cleanName,
       age: parsedAge,
       phone: String(phone || "Not provided").trim(),
       doctorId: doctor.doctorId,
       doctorName: doctor.name,
-      specialty: doctor.specialty,
-      slotTime,
-      date: slotTime.slice(0, 10),
+      department,
+      specialty: department,
+      startTime: resolvedStartTime,
+      slotTime: resolvedStartTime,
+      date: resolvedStartTime.slice(0, 10),
       displayTime,
+      language,
+      symptomsSummary: cleanSymptoms,
       symptoms: cleanSymptoms,
       doctorBrief,
-      notes: String(notes || "").trim(),
+      notes: String(notes || "Demo data").trim(),
       status: "CONFIRMED",
+      demo: true,
       createdAt: new Date().toISOString(),
     };
 
     const result = await repo.bookSlotAndSaveBooking({
-      doctorId,
-      slotTime,
+      slotId: resolvedSlotId,
+      doctorId: resolvedDoctorId,
+      slotTime: resolvedStartTime,
       booking,
     });
 
@@ -398,6 +457,43 @@ export function createClinicService(repo) {
     };
   }
 
+  async function bookDemoAppointment({
+    slotId,
+    doctorId,
+    department,
+    patientName = "Ramesh Kumar (Demo)",
+    age = 68,
+    phone = "9811000000",
+    symptomsSummary = "Winter fever and cough (Demo)",
+    language = "en-IN",
+  } = {}) {
+    let targetSlotId = slotId;
+    if (!targetSlotId) {
+      const slots = await repo.listSlots({
+        doctorId: doctorId || (department ? undefined : "DOC-AMBUJ"),
+        department,
+      });
+      const firstOpen = slots
+        .filter((s) => s.status === "AVAILABLE")
+        .sort((a, b) => (a.startTime || a.slotTime).localeCompare(b.startTime || b.slotTime))[0];
+
+      if (!firstOpen) {
+        return { success: false, error: "slot taken" };
+      }
+      targetSlotId = firstOpen.slotId;
+    }
+
+    return bookAppointment({
+      slotId: targetSlotId,
+      patientName,
+      age,
+      phone,
+      symptomsSummary,
+      language,
+      notes: "Phase 1 demo booking",
+    });
+  }
+
   async function escalateEmergency({
     callId,
     callerName,
@@ -405,7 +501,10 @@ export function createClinicService(repo) {
     phone,
     symptoms,
     reason,
-    language,
+    matchedTerm,
+    category = "medical_emergency",
+    language = "en-IN",
+    timings,
   }) {
     const id = callId || `CALL-${randomUUID().slice(0, 8).toUpperCase()}`;
     const existing = await repo.getCallLog(id);
@@ -417,17 +516,28 @@ export function createClinicService(repo) {
       ...(existing || {
         callId: id,
         createdAt: now,
+        startedAt: now,
         transcript: [],
       }),
       callerName: callerName || existing?.callerName || "Unknown caller",
       callerAge: callerAge ?? existing?.callerAge ?? null,
       phone: phone || existing?.phone || "Not provided",
       symptoms: symptoms || existing?.symptoms || reason || "Emergency symptoms",
+      transcriptSnippet: String(symptoms || existing?.symptoms || reason || "").slice(0, 140),
+      outcome: "EMERGENCY",
+      endedAt: now,
       isEmergency: true,
+      redFlag: {
+        triggered: true,
+        category,
+        matchedTerm: matchedTerm || reason || "red_flag",
+      },
+      acknowledged: false,
       callbackNeeded: false,
       escalationStatus: "ESCALATED",
       escalationReason: reason || "Red-flag medical symptoms detected",
       language: language || existing?.language || "en-IN",
+      timings: timings || existing?.timings || { sttMs: 0, agentMs: 0, pollyMs: 0 },
       emergencyNumbersGiven: [
         EMERGENCY_CONTACTS.nationalEmergency,
         EMERGENCY_CONTACTS.nationalAmbulance,
@@ -435,6 +545,7 @@ export function createClinicService(repo) {
         EMERGENCY_CONTACTS.ambulanceDispatch,
       ],
       updatedAt: now,
+      demo: true,
     };
 
     await repo.saveCallLog(entry);
@@ -460,29 +571,47 @@ export function createClinicService(repo) {
     bookingId,
     transcript,
     isEmergency,
-    language,
+    outcome,
+    redFlag,
+    timings,
+    language = "en-IN",
   }) {
     const id = callId || `CALL-${randomUUID().slice(0, 8).toUpperCase()}`;
     const existing = await repo.getCallLog(id);
     const now = new Date().toISOString();
+    const resolvedIsEmergency = Boolean(isEmergency ?? existing?.isEmergency);
+    const resolvedOutcome =
+      outcome ||
+      (resolvedIsEmergency
+        ? "EMERGENCY"
+        : bookingId || existing?.bookingId
+        ? "BOOKED"
+        : existing?.outcome || "INFO");
 
     const entry = {
-      ...(existing || { callId: id, createdAt: now, transcript: [] }),
+      ...(existing || { callId: id, createdAt: now, startedAt: now, transcript: [] }),
       callerName: callerName || existing?.callerName || "Unknown caller",
       callerAge: callerAge ?? existing?.callerAge ?? null,
       phone: phone || existing?.phone || "Not provided",
       symptoms: symptoms || existing?.symptoms || "",
+      transcriptSnippet: String(symptoms || existing?.symptoms || summary || "").slice(0, 140),
       summary: summary || existing?.summary || "",
       doctorBrief: doctorBrief || existing?.doctorBrief || "",
       bookingId: bookingId || existing?.bookingId || null,
-      isEmergency: Boolean(isEmergency ?? existing?.isEmergency),
+      outcome: resolvedOutcome,
+      endedAt: resolvedOutcome === "IN_PROGRESS" ? null : now,
+      isEmergency: resolvedIsEmergency,
+      redFlag: redFlag || existing?.redFlag || { triggered: resolvedIsEmergency, category: null },
+      timings: timings || existing?.timings || { sttMs: 0, agentMs: 0, pollyMs: 0 },
+      acknowledged: existing?.acknowledged ?? false,
       callbackNeeded: false,
       language: language || existing?.language || "en-IN",
       transcript: transcript || existing?.transcript || [],
       updatedAt: now,
+      demo: true,
     };
 
-    if (bookingId || isEmergency) {
+    if (bookingId || resolvedIsEmergency) {
       activeCalls.delete(id);
     }
 
@@ -499,7 +628,9 @@ export function createClinicService(repo) {
       repo.listAdvisories(),
     ]);
 
-    const escalations = callLogs.filter((c) => c.isEmergency);
+    const escalations = callLogs.filter(
+      (c) => c.isEmergency || c.outcome === "EMERGENCY"
+    );
     const callbackAlerts = callLogs.filter((c) => c.callbackNeeded);
 
     return {
@@ -517,16 +648,18 @@ export function createClinicService(repo) {
   return {
     checkAvailability,
     bookAppointment,
+    bookDemoAppointment,
     escalateEmergency,
     logCall,
     upsertActiveCall,
     markCallDisconnected,
     acknowledgeCallback,
+    acknowledgeAlert,
     getDashboardData,
     listDoctors: () => repo.listDoctors(),
     listSlots: (opts) => repo.listSlots(opts),
-    listBookings: () => repo.listBookings(),
-    listCallLogs: () => repo.listCallLogs(),
+    listBookings: (opts) => repo.listBookings(opts),
+    listCallLogs: (opts) => repo.listCallLogs(opts),
     listAdvisories: () => repo.listAdvisories(),
   };
 }
