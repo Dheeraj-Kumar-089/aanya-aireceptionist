@@ -3,6 +3,43 @@ import assert from "node:assert/strict";
 import { createMemoryDao } from "../src/dao/clinic.dao.js";
 import { createClinicService } from "../src/services/clinicService.js";
 import { eventBus } from "../src/services/eventBus.js";
+import { getTableDefinitions } from "../src/models/tableSchemas.js";
+
+test("tableSchemas defines 5 tables with Slots GSIs and CallLogs GSI", () => {
+  const defs = getTableDefinitions();
+  assert.equal(defs.length, 5);
+  const slots = defs.find((d) => d.TableName.endsWith("Slots"));
+  assert.equal(slots.KeySchema[0].AttributeName, "slotId");
+  assert.deepEqual(
+    slots.GlobalSecondaryIndexes.map((g) => g.IndexName),
+    ["doctorId-startTime-index", "department-startTime-index"]
+  );
+  const callLogs = defs.find((d) => d.TableName.endsWith("CallLogs"));
+  assert.equal(callLogs.GlobalSecondaryIndexes[0].IndexName, "outcome-startedAt-index");
+});
+
+test("bookDemoAppointment prevents double-booking across 20 parallel requests", async () => {
+  const service = createClinicService(createMemoryDao());
+  const slots = await service.listSlots({ doctorId: "DOC-NEERAJ" });
+  const targetSlot = slots.find((s) => s.status === "AVAILABLE");
+  assert.ok(targetSlot);
+
+  const attempts = await Promise.all(
+    Array.from({ length: 20 }, (_, idx) =>
+      service.bookDemoAppointment({
+        slotId: targetSlot.slotId,
+        patientName: `Demo Caller ${idx + 1}`,
+        phone: `98000000${String(idx).padStart(2, "0")}`,
+        symptomsSummary: "Wheezing",
+      })
+    )
+  );
+
+  const successes = attempts.filter((r) => r.success);
+  const conflicts = attempts.filter((r) => !r.success && r.error === "slot taken");
+  assert.equal(successes.length, 1);
+  assert.equal(conflicts.length, 19);
+});
 
 test("checkAvailability handles Sunday closed and routes symptoms to right doctor with 2-slot cap", async () => {
   const service = createClinicService(createMemoryDao());
@@ -77,7 +114,7 @@ test("bookAppointment enforces atomic slot locking against double-booking and bu
     symptoms: "Cold",
   });
   assert.equal(second.success, false);
-  assert.match(second.error, /already booked/i);
+  assert.match(second.error, /slot taken/i);
 });
 
 test("disconnect watchdog raises callback alert on mid-call drop and resolves on acknowledgement", async () => {

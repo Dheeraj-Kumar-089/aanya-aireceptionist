@@ -1,30 +1,109 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import WebSocket, { WebSocketServer } from "ws";
 
 // Ensure tests always run hermetically in memory + mock mode
 process.env.PORT = "0";
 process.env.AWS_REGION = process.env.AWS_REGION || "ap-south-1";
 process.env.STORAGE_MODE = "memory";
 process.env.AI_PROVIDER = "mock";
+process.env.AGENT_MODE = "converse";
 process.env.BEDROCK_MODEL_ID =
-  process.env.BEDROCK_MODEL_ID || "anthropic.claude-3-5-sonnet-20241022-v2:0";
+  process.env.BEDROCK_MODEL_ID || "apac.amazon.nova-lite-v1:0";
 
 const { default: app } = await import("../src/app.js");
+const { voiceService } = await import("../src/services/clinicRuntime.js");
 
 function startServer() {
   return new Promise((resolve) => {
     const server = http.createServer(app);
+    const wss = new WebSocketServer({ server, path: "/ws/voice" });
+    wss.on("connection", (ws, req) => {
+      voiceService.handleWebSocketConnection(ws, req);
+    });
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+      resolve({
+        server,
+        wss,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        wsBaseUrl: `ws://127.0.0.1:${addr.port}`,
+      });
     });
   });
 }
 
-test("HTTP API supports English & Hindi booking flows, emergency triage, and SSE events", async (t) => {
-  const { server, baseUrl } = await startServer();
-  t.after(() => server.close());
+test("Phase 1 skeleton: /health, /api/bookings, /api/demo/book, /api/alerts/:id/ack, and /ws/voice echo", async (t) => {
+  const { server, wss, baseUrl, wsBaseUrl } = await startServer();
+  t.after(() => {
+    wss.close();
+    server.close();
+  });
+
+  // 1. Health + bookings
+  const health = await fetch(`${baseUrl}/health`).then((r) => r.json());
+  assert.equal(health.status, "ok");
+  assert.equal(health.agentMode, "converse");
+
+  const bookingsList = await fetch(`${baseUrl}/api/bookings`).then((r) => r.json());
+  assert.equal(bookingsList.success, true);
+  assert.ok(bookingsList.bookings.length >= 1);
+
+  // 2. Atomic demo booking + double-booking conflict (409)
+  const slotsRes = await fetch(`${baseUrl}/api/slots?doctorId=DOC-PRIYA`).then((r) =>
+    r.json()
+  );
+  const openSlot = slotsRes.slots.find((s) => s.status === "AVAILABLE");
+  assert.ok(openSlot);
+
+  const demoBook1 = await fetch(`${baseUrl}/api/demo/book`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      slotId: openSlot.slotId,
+      patientName: "Phase1 Demo Patient",
+    }),
+  });
+  assert.equal(demoBook1.status, 201);
+  const demoBody1 = await demoBook1.json();
+  assert.equal(demoBody1.booking.demo, true);
+
+  const demoBook2 = await fetch(`${baseUrl}/api/demo/book`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      slotId: openSlot.slotId,
+      patientName: "Duplicate Patient",
+    }),
+  });
+  assert.equal(demoBook2.status, 409);
+
+  // 3. WebSocket /ws/voice?mode=echo proof
+  const echoReply = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${wsBaseUrl}/ws/voice?mode=echo`);
+    ws.on("open", () => {
+      ws.send(JSON.stringify({ type: "echo", message: "hello-phase1" }));
+    });
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString("utf8"));
+      if (msg.type === "echo") {
+        ws.close();
+        resolve(msg);
+      }
+    });
+    ws.on("error", reject);
+  });
+  assert.equal(echoReply.type, "echo");
+  assert.equal(echoReply.message, "hello-phase1");
+});
+
+test("HTTP API supports English & Hindi booking flows, emergency triage, alert ack, and SSE events", async (t) => {
+  const { server, wss, baseUrl } = await startServer();
+  t.after(() => {
+    wss.close();
+    server.close();
+  });
 
   // 1. Health check
   const healthRes = await fetch(`${baseUrl}/health`);
@@ -120,6 +199,14 @@ test("HTTP API supports English & Hindi booking flows, emergency triage, and SSE
   assert.equal(emergencyTurn.safetyCheck.status, "emergency");
   assert.equal(emergencyTurn.language, "hi-IN");
   assert.ok(emergencyTurn.emergencyContacts.nationalEmergency === "112");
+
+  const ackRes = await fetch(
+    `${baseUrl}/api/alerts/${encodeURIComponent(emergencyTurn.sessionId)}/ack`,
+    { method: "POST" }
+  );
+  assert.equal(ackRes.status, 200);
+  const ackBody = await ackRes.json();
+  assert.equal(ackBody.alert.acknowledged, true);
 
   // 6. Voice HTTP endpoint with transcriptOverride
   const voiceTurn = await fetch(`${baseUrl}/api/voice`, {
