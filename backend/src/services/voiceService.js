@@ -160,6 +160,7 @@ export function createVoiceService({
     const initialSessionId =
       reqUrl.searchParams.get("sessionId") ||
       `CALL-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const wsMode = reqUrl.searchParams.get("mode") || "voice";
     let sessionId = initialSessionId;
     let language = reqUrl.searchParams.get("language") || "auto";
     let closed = false;
@@ -360,6 +361,14 @@ export function createVoiceService({
 
     ws.on("message", (data, isBinary) => {
       if (isBinary) {
+        if (wsMode === "echo") {
+          sendJson({
+            type: "echo_binary",
+            bytes: Buffer.byteLength(data),
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
         if (!transcribePromise) {
           transcribePromise = startTranscribeSession();
         }
@@ -369,13 +378,22 @@ export function createVoiceService({
 
       try {
         const msg = JSON.parse(data.toString("utf8"));
+        if (msg.type === "echo" || msg.type === "ping") {
+          sendJson({
+            type: "echo",
+            message: msg.message ?? "pong",
+            sessionId,
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
         if (msg.type === "start") {
           if (msg.sessionId) sessionId = msg.sessionId;
           if (msg.language) language = msg.language;
-          if (!transcribePromise) {
+          if (wsMode !== "echo" && !transcribePromise) {
             transcribePromise = startTranscribeSession();
           }
-          sendJson({ type: "ready", sessionId, language });
+          sendJson({ type: "ready", sessionId, language, mode: wsMode });
         } else if (msg.type === "stop") {
           endInput();
         } else if (msg.type === "text_turn" && msg.text) {

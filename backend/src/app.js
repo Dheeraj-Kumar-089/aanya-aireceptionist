@@ -12,7 +12,7 @@ app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(
   cors({
-    origin: "http://localhost:5173",
+    origin: config.CORS_ORIGINS.length === 1 ? config.CORS_ORIGINS[0] : config.CORS_ORIGINS,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     credentials: true,
   })
@@ -28,6 +28,7 @@ app.get("/health", (_req, res) => {
     service: "aanya-backend",
     storageMode: config.STORAGE_MODE,
     aiProvider: config.AI_PROVIDER,
+    agentMode: config.AGENT_MODE,
     region: config.AWS_REGION,
   });
 });

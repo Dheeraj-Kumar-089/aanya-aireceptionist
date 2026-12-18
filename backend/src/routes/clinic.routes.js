@@ -1,6 +1,7 @@
 import express from "express";
 import {
   createBooking,
+  createDemoBooking,
   getAdvisories,
   getBookings,
   getCallLogs,
@@ -8,6 +9,7 @@ import {
   getDoctors,
   getEscalations,
   getSlots,
+  handleAcknowledgeAlert,
   handleCallbackResolved,
   handleCallDisconnect,
   streamEvents,
@@ -20,11 +22,13 @@ router.get("/doctors", getDoctors);
 router.get("/slots", getSlots);
 router.get("/bookings", getBookings);
 router.post("/bookings", validateCreateBooking, createBooking);
+router.post("/demo/book", createDemoBooking);
 router.get("/escalations", getEscalations);
 router.get("/call-logs", getCallLogs);
 router.get("/advisories", getAdvisories);
 router.get("/dashboard", getDashboard);
 router.get("/events", streamEvents);
+router.post("/alerts/:id/ack", handleAcknowledgeAlert);
 router.post("/calls/:callId/disconnect", handleCallDisconnect);
 router.post("/calls/:callId/callback-resolved", handleCallbackResolved);
 

@@ -12,17 +12,18 @@ export async function getDoctors(_req, res, next) {
 
 export async function getSlots(req, res, next) {
   try {
-    const { doctorId, date } = req.query;
-    const slots = await clinicService.listSlots({ doctorId, date });
+    const { doctorId, department, date } = req.query;
+    const slots = await clinicService.listSlots({ doctorId, department, date });
     return res.status(200).json({ success: true, slots });
   } catch (err) {
     return next(err);
   }
 }
 
-export async function getBookings(_req, res, next) {
+export async function getBookings(req, res, next) {
   try {
-    const bookings = await clinicService.listBookings();
+    const { date } = req.query;
+    const bookings = await clinicService.listBookings({ date });
     return res.status(200).json({ success: true, bookings });
   } catch (err) {
     return next(err);
@@ -41,12 +42,24 @@ export async function createBooking(req, res, next) {
   }
 }
 
+export async function createDemoBooking(req, res, next) {
+  try {
+    const result = await clinicService.bookDemoAppointment(req.body || {});
+    if (!result.success) {
+      return res.status(409).json(result);
+    }
+    return res.status(201).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function getEscalations(_req, res, next) {
   try {
-    const logs = await clinicService.listCallLogs();
+    const logs = await clinicService.listCallLogs({ outcome: "EMERGENCY" });
     return res.status(200).json({
       success: true,
-      escalations: logs.filter((c) => c.isEmergency),
+      escalations: logs.filter((c) => c.isEmergency || c.outcome === "EMERGENCY"),
     });
   } catch (err) {
     return next(err);
@@ -95,6 +108,17 @@ export async function handleCallbackResolved(req, res, next) {
   try {
     const { callId } = req.params;
     const result = await clinicService.acknowledgeCallback(callId);
+    if (!result.success) return res.status(404).json(result);
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function handleAcknowledgeAlert(req, res, next) {
+  try {
+    const { id } = req.params;
+    const result = await clinicService.acknowledgeAlert(id);
     if (!result.success) return res.status(404).json(result);
     return res.status(200).json(result);
   } catch (err) {

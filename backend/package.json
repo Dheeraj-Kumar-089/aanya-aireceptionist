@@ -9,6 +9,7 @@
     "start": "node server.js",
     "db:init": "node src/models/initTables.js",
     "db:seed": "node src/models/seed.js",
+    "aws:check": "node scripts/checkAwsServices.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
