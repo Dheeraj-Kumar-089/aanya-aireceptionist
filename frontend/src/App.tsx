@@ -20,7 +20,6 @@ import Community from "./pages/Community";
 import SelectOrganization from "./pages/SelectOrganization";
 import MeetingRoom from "./pages/MeetingRoom";
 import ClerkQueue from "./pages/ClerkQueue";
-import { AITriageDrawer } from "./components/AITriageDrawer";
 
 const queryClient = new QueryClient();
 function Protected({ children, admin = false, allowAdmin = false }: { children: ReactNode; admin?: boolean; allowAdmin?: boolean }) {
@@ -68,7 +67,7 @@ function AuthenticatedDestination() {
 function AppRoutes() {
   const { profile } = useAuth();
   return <Routes>
-    <Route path="/" element={<AuthenticatedDestination />} />
+    <Route path="/" element={<Index />} />
     <Route path="/login" element={profile ? <AuthenticatedDestination /> : <Login />} />
     <Route path="/forgot-password" element={<ForgotPassword />} />
     <Route path="/update-password" element={<UpdatePassword />} />
@@ -81,10 +80,11 @@ function AppRoutes() {
     <Route path="/meeting/:roomSlug" element={<Protected><MeetingRoom /></Protected>} />
     <Route path="/dashboard" element={<ClientProtected />} />
     <Route path="/community" element={<Community />} />
-    <Route path="/clerk-queue" element={<Protected admin><ClerkQueue /></Protected>} />
+    <Route path="/clerk-queue" element={<ClerkQueue />} />
+    <Route path="/staff-dashboard" element={<ClerkQueue />} />
     <Route path="/admin" element={<Protected admin><Admin /></Protected>} />
     <Route path="*" element={<Navigate to="/" replace />} />
   </Routes>;
 }
-const App = () => <QueryClientProvider client={queryClient}><TooltipProvider><Toaster /><Sonner /><BrowserRouter><AuthProvider><AppRoutes /><AITriageDrawer /></AuthProvider></BrowserRouter></TooltipProvider></QueryClientProvider>;
+const App = () => <QueryClientProvider client={queryClient}><TooltipProvider><Toaster /><Sonner /><BrowserRouter><AuthProvider><AppRoutes /></AuthProvider></BrowserRouter></TooltipProvider></QueryClientProvider>;
 export default App;

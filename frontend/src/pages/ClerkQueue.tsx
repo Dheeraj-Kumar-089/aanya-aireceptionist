@@ -1,500 +1,479 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { ChevronDown, User, Clock, AlertCircle, CheckCircle, XCircle, Loader2, Plus, Minus } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { Link } from "react-router-dom";
+import {
+  AlertTriangle,
+  CalendarCheck,
+  RefreshCw,
+  Stethoscope,
+  Snowflake,
+  Phone,
+  Clock,
+  ArrowLeft,
+  Loader2,
+  CheckCircle2,
+  ShieldAlert,
+} from "lucide-react";
+import {
+  fetchDashboard,
+  fetchSlots,
+  type Advisory,
+  type Booking,
+  type CallLog,
+  type ClinicSlot,
+  type Doctor,
+} from "@/services/triageService";
 
-interface Doctor {
-  id: string;
-  clinic_id: string;
-  name: string;
-  specialty: string;
-  is_on_leave: boolean;
-  delay_minutes: number;
+function formatDateTime(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString("en-IN", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
-interface Slot {
-  id: string;
-  doctor_id: string;
-  slot_date: string;
-  slot_time: string;
-  status: "open" | "booked" | "walk_in" | "blocked";
-  booked_by_type: "ai" | "clerk" | null;
-  patient_name: string | null;
-  client_user_id: string | null;
-  queue_status: "waiting" | "called" | "completed";
-  doctor_name: string;
-  doctor_specialty: string;
-}
-
-interface Clinic {
-  id: string;
-  name: string;
+function getAdvisoryStyle(severity: string): string {
+  switch (severity) {
+    case "critical":
+      return "border-red-300 bg-red-50 text-red-950";
+    case "warning":
+      return "border-amber-300 bg-amber-50 text-amber-950";
+    default:
+      return "border-sky-200 bg-sky-50 text-sky-950";
+  }
 }
 
 export default function ClerkQueue() {
-  const [clinics, setClinics] = useState<Clinic[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
-  const [slots, setSlots] = useState<Slot[]>([]);
-  const [selectedClinicId, setSelectedClinicId] = useState<string>("");
-  const [selectedDoctorId, setSelectedDoctorId] = useState<string>("");
-  const [isLoading, setIsLoading] = useState(false);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [escalations, setEscalations] = useState<CallLog[]>([]);
+  const [advisories, setAdvisories] = useState<Advisory[]>([]);
+  const [slots, setSlots] = useState<ClinicSlot[]>([]);
+  const [selectedDoctorId, setSelectedDoctorId] = useState<string>("ALL");
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [callingSlotId, setCallingSlotId] = useState<string | null>(null);
-  const [togglingDoctorId, setTogglingDoctorId] = useState<string | null>(null);
-  const [updatingSlotId, setUpdatingSlotId] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string>("");
 
-  // Load clinics on mount
-  useEffect(() => {
-    loadClinics();
+  const loadDashboard = useCallback(async (silent = false) => {
+    if (silent) setIsRefreshing(true);
+    else setIsLoading(true);
+    setError(null);
+
+    try {
+      const todayIST = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+
+      const [dash, todaySlots] = await Promise.all([
+        fetchDashboard(),
+        fetchSlots({ date: todayIST }),
+      ]);
+
+      setDoctors(dash.doctors || []);
+      setBookings(dash.bookings || []);
+      setEscalations(dash.escalations || []);
+      setAdvisories((dash.advisories || []).filter((a) => a.active !== false));
+      setSlots(todaySlots || []);
+      setLastUpdated(
+        new Date().toLocaleTimeString("en-IN", {
+          hour: "numeric",
+          minute: "2-digit",
+          second: "2-digit",
+        })
+      );
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          "Could not load dashboard data. Make sure the backend server is running."
+      );
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
   }, []);
 
-  // Load doctors when clinic changes
   useEffect(() => {
-    if (selectedClinicId) {
-      loadDoctors(selectedClinicId);
-    } else {
-      setDoctors([]);
-      setSlots([]);
-      setSelectedDoctorId("");
-    }
-  }, [selectedClinicId]);
+    void loadDashboard(false);
+    const timer = window.setInterval(() => {
+      void loadDashboard(true);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [loadDashboard]);
 
-  // Load slots when doctor changes
-  useEffect(() => {
-    if (selectedDoctorId) {
-      loadSlots(selectedDoctorId);
-    } else {
-      setSlots([]);
-    }
-  }, [selectedDoctorId]);
+  const filteredBookings =
+    selectedDoctorId === "ALL"
+      ? bookings
+      : bookings.filter((b) => b.doctorId === selectedDoctorId);
 
-  const loadClinics = async () => {
-    const { data, error } = await supabase
-      .from("clinics")
-      .select("id, name")
-      .order("name");
-    if (!error && data) setClinics(data as Clinic[]);
-  };
-
-  const loadDoctors = async (clinicId: string) => {
-    const { data, error } = await supabase
-      .from("doctors")
-      .select("id, clinic_id, name, specialty, is_on_leave, delay_minutes")
-      .eq("clinic_id", clinicId)
-      .order("name");
-    if (!error && data) setDoctors(data as Doctor[]);
-  };
-
-  const loadSlots = async (doctorId: string) => {
-    setIsLoading(true);
-    const { data, error } = await supabase
-      .from("doctor_slots")
-      .select(`
-        id,
-        doctor_id,
-        slot_date,
-        slot_time,
-        status,
-        booked_by_type,
-        patient_name,
-        client_user_id,
-        queue_status,
-        doctors!inner(name, specialty)
-      `)
-      .eq("doctor_id", doctorId)
-      .order("slot_date", { ascending: true })
-      .order("slot_time", { ascending: true });
-    if (!error && data) {
-      setSlots(
-        data.map((s) => ({
-          id: s.id,
-          doctor_id: s.doctor_id,
-          slot_date: s.slot_date,
-          slot_time: s.slot_time,
-          status: s.status,
-          booked_by_type: s.booked_by_type,
-          patient_name: s.patient_name,
-          client_user_id: s.client_user_id,
-          queue_status: s.queue_status,
-          doctor_name: (s.doctors as any).name,
-          doctor_specialty: (s.doctors as any).specialty,
-        }))
-      );
-    }
-    setIsLoading(false);
-  };
-
-  const handleToggleLeave = async (doctor: Doctor) => {
-    setTogglingDoctorId(doctor.id);
-    const { error } = await supabase
-      .from("doctors")
-      .update({ is_on_leave: !doctor.is_on_leave })
-      .eq("id", doctor.id);
-    if (error) setError(error.message);
-    else {
-      setDoctors((prev) =>
-        prev.map((d) => (d.id === doctor.id ? { ...d, is_on_leave: !d.is_on_leave } : d))
-      );
-    }
-    setTogglingDoctorId(null);
-  };
-
-  const handleAdjustDelay = async (doctor: Doctor, delta: number) => {
-    setTogglingDoctorId(doctor.id);
-    const newDelay = Math.max(0, doctor.delay_minutes + delta);
-    const { error } = await supabase
-      .from("doctors")
-      .update({ delay_minutes: newDelay })
-      .eq("id", doctor.id);
-    if (error) setError(error.message);
-    else {
-      setDoctors((prev) =>
-        prev.map((d) => (d.id === doctor.id ? { ...d, delay_minutes: newDelay } : d))
-      );
-    }
-    setTogglingDoctorId(null);
-  };
-
-  const handleUpdateSlotStatus = async (slot: Slot, newStatus: Slot["status"]) => {
-    setUpdatingSlotId(slot.id);
-    const { error } = await supabase
-      .from("doctor_slots")
-      .update({ status: newStatus })
-      .eq("id", slot.id);
-    if (error) setError(error.message);
-    else {
-      setSlots((prev) =>
-        prev.map((s) => (s.id === slot.id ? { ...s, status: newStatus } : s))
-      );
-    }
-    setUpdatingSlotId(null);
-  };
-
-  const handleCallNext = async (slot: Slot) => {
-    setCallingSlotId(slot.id);
-    const { data, error } = await supabase.rpc("call_next_patient", {
-      p_slot_id: slot.id,
-    });
-    if (error) setError(error.message);
-    else {
-      const result = data?.[0];
-      if (result?.queue_status === "called") {
-        setSlots((prev) =>
-          prev.map((s) => (s.id === slot.id ? { ...s, queue_status: "called" } : s))
-        );
-      }
-    }
-    setCallingSlotId(null);
-  };
-
-  const formatTime = (time: string) => {
-    const [h, m] = time.split(":");
-    const hour = parseInt(h, 10);
-    const ampm = hour >= 12 ? "PM" : "AM";
-    const displayHour = hour % 12 || 12;
-    return `${displayHour}:${m} ${ampm}`;
-  };
-
-  const getStatusBadge = (status: Slot["status"]) => {
-    switch (status) {
-      case "open":
-        return "bg-emerald-100 text-emerald-800";
-      case "booked":
-        return "bg-blue-100 text-blue-800";
-      case "walk_in":
-        return "bg-amber-100 text-amber-800";
-      case "blocked":
-        return "bg-slate-100 text-slate-800";
-    }
-  };
-
-  const getQueueStatusBadge = (status: Slot["queue_status"]) => {
-    switch (status) {
-      case "waiting":
-        return "bg-emerald-100 text-emerald-800";
-      case "called":
-        return "bg-blue-100 text-blue-800";
-      case "completed":
-        return "bg-slate-100 text-slate-800";
-    }
-  };
-
-  const filteredSlots = slots.filter((s) => s.status !== "open" || s.queue_status === "waiting");
+  const filteredSlots =
+    selectedDoctorId === "ALL"
+      ? slots
+      : slots.filter((s) => s.doctorId === selectedDoctorId);
 
   return (
-    <div className="min-h-dvh bg-[#FAFAF9] pb-[env(safe-area-inset-bottom)]">
-      <header className="border-b border-emerald-100 bg-white/85 backdrop-blur sticky top-0 z-40">
-        <div className="mx-auto flex min-h-[64px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-8">
-          <h1 className="text-xl font-extrabold text-slate-900">Clinic Clerk Dashboard</h1>
-          <div className="flex items-center gap-2 text-sm text-slate-500">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
-              <User className="h-3 w-3" /> Per-Doctor Isolated Queues
-            </span>
+    <div className="min-h-dvh bg-slate-50 pb-[env(safe-area-inset-bottom)] text-slate-900">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-sky-100 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-8">
+          <div className="flex items-center gap-3">
+            <Link
+              to="/"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Caller Desk
+            </Link>
+            <div>
+              <h1 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                Staff Dashboard — Anaya Winter Care Clinic
+              </h1>
+              <p className="text-xs text-slate-500">
+                Delhi OPD • Live Bookings, Escalations &amp; Winter Advisories
+                {lastUpdated ? ` • Updated ${lastUpdated}` : ""}
+              </p>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => void loadDashboard(true)}
+            disabled={isRefreshing}
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-sky-700 px-4 py-2 text-xs font-bold text-white hover:bg-sky-800 disabled:opacity-60 transition"
+          >
+            <RefreshCw className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-8">
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-8 space-y-6">
         {error && (
-          <div className="mb-4 rounded-xl bg-red-50 border border-red-200 p-3 text-sm text-red-700 flex items-center justify-between" role="alert">
-            {error}
-            <button onClick={() => setError(null)} className="text-red-500 hover:text-red-700">×</button>
+          <div
+            role="alert"
+            className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800 flex items-center justify-between"
+          >
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="ml-3 font-bold text-red-900"
+            >
+              ×
+            </button>
           </div>
         )}
 
-        {/* Clinic Selector */}
-        <div className="mb-6 rounded-2xl bg-white p-4 shadow-sm border border-slate-100">
-          <label className="block text-sm font-semibold text-slate-700 mb-2">Select Clinic</label>
-          <select
-            value={selectedClinicId}
-            onChange={(e) => setSelectedClinicId(e.target.value)}
-            className="field-input w-full max-w-xs"
-          >
-            <option value="">Choose a clinic...</option>
-            {clinics.map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
-        </div>
+        {/* Quick Summary Cards */}
+        <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-2xl border border-red-200 bg-white p-4 shadow-sm">
+            <p className="text-xs font-bold uppercase tracking-wide text-red-700">
+              Escalations
+            </p>
+            <p className="mt-1 text-2xl font-extrabold text-red-700">
+              {escalations.length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm">
+            <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">
+              Bookings
+            </p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-900">
+              {bookings.length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-sky-200 bg-white p-4 shadow-sm">
+            <p className="text-xs font-bold uppercase tracking-wide text-sky-700">
+              Clinic Doctors
+            </p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-900">
+              {doctors.length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-sm">
+            <p className="text-xs font-bold uppercase tracking-wide text-amber-700">
+              Winter Alerts
+            </p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-900">
+              {advisories.length}
+            </p>
+          </div>
+        </section>
 
-        {/* Doctor Selector + Controls */}
-        {selectedClinicId && doctors.length > 0 && (
-          <div className="mb-6 rounded-2xl bg-white p-4 shadow-sm border border-slate-100">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div className="flex-1">
-                <label className="block text-sm font-semibold text-slate-700 mb-2">Select Doctor</label>
-                <select
-                  value={selectedDoctorId}
-                  onChange={(e) => setSelectedDoctorId(e.target.value)}
-                  className="field-input w-full max-w-xs"
-                >
-                  <option value="">Choose a doctor...</option>
-                  {doctors.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} — {d.specialty}
-                    </option>
-                  ))}
-                </select>
+        {isLoading ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-slate-500">
+            <Loader2 className="mx-auto h-8 w-8 animate-spin text-sky-700" />
+            <p className="mt-2 text-sm font-medium">Loading clinic dashboard...</p>
+          </div>
+        ) : (
+          <>
+            {/* 1. Highlighted Emergency Escalations */}
+            <section className="rounded-2xl border-2 border-red-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-2.5 mb-4">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-100 text-red-700">
+                  <ShieldAlert className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Emergency Escalations
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Calls flagged for chest pain, breathing trouble, or urgent symptoms
+                  </p>
+                </div>
               </div>
 
-              {selectedDoctorId && (
-                <div className="flex flex-wrap items-center gap-3">
-                  {(() => {
-                    const doctor = doctors.find((d) => d.id === selectedDoctorId);
-                    if (!doctor) return null;
-                    return (
-                      <div className="flex items-center gap-3">
-                        {/* Leave Toggle */}
-                        <button
-                          onClick={() => handleToggleLeave(doctor)}
-                          disabled={togglingDoctorId === doctor.id}
-                          className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold transition ${
-                            doctor.is_on_leave
-                              ? "bg-red-100 text-red-700 hover:bg-red-200"
-                              : "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                          }`}
-                        >
-                          {doctor.is_on_leave ? (
-                            <>
-                              <XCircle className="h-4 w-4" /> On Leave
-                            </>
-                          ) : (
-                            <>
-                              <CheckCircle className="h-4 w-4" /> Available
-                            </>
-                          )}
-                        </button>
-
-                        {/* Delay Controls */}
-                        <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
-                          <span className="text-sm text-slate-600">Delay:</span>
-                          <button
-                            onClick={() => handleAdjustDelay(doctor, -5)}
-                            disabled={togglingDoctorId === doctor.id || doctor.delay_minutes <= 0}
-                            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-                            aria-label="Decrease delay"
-                          >
-                            <Minus className="h-4 w-4" />
-                          </button>
-                          <span className="w-12 text-center font-bold text-slate-900">
-                            {doctor.delay_minutes} min
+              {escalations.length === 0 ? (
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-4 text-sm text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0" />
+                  <span>No active emergency escalations right now.</span>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {escalations.map((esc) => (
+                    <div
+                      key={esc.callId}
+                      className="rounded-xl border-2 border-red-300 bg-red-50 p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <AlertTriangle className="h-5 w-5 text-red-600 shrink-0" />
+                          <span className="font-extrabold text-red-950">
+                            {esc.callerName || "Caller"}
+                            {esc.callerAge ? ` (${esc.callerAge} yrs)` : ""}
                           </span>
-                          <button
-                            onClick={() => handleAdjustDelay(doctor, 5)}
-                            disabled={togglingDoctorId === doctor.id}
-                            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-                            aria-label="Increase delay"
-                          >
-                            <Plus className="h-4 w-4" />
-                          </button>
+                          <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                            {esc.escalationStatus || "ESCALATED"}
+                          </span>
                         </div>
+                        <span className="text-xs font-semibold text-red-800">
+                          {formatDateTime(esc.updatedAt || esc.createdAt)}
+                        </span>
                       </div>
-                    );
-                  })()}
+                      <p className="mt-2 text-sm text-red-900">
+                        <span className="font-bold">Reason:</span>{" "}
+                        {esc.escalationReason || esc.symptoms}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-red-800">
+                        <span className="inline-flex items-center gap-1">
+                          <Phone className="h-3.5 w-3.5" />
+                          Caller Phone: {esc.phone || "Not provided"}
+                        </span>
+                        <span>Call ID: {esc.callId}</span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
-            </div>
-          </div>
-        )}
+            </section>
 
-        {/* Queue Table */}
-        {selectedDoctorId && (
-          <div className="rounded-2xl bg-white shadow-sm border border-slate-100 overflow-hidden">
-            <div className="border-b border-slate-100 px-4 py-3 bg-slate-50">
-              <h2 className="font-bold text-slate-900">
-                {(() => {
-                  const d = doctors.find((doc) => doc.id === selectedDoctorId);
-                  return d ? `${d.name} — ${d.specialty} Queue` : "Queue";
-                })()}
-              </h2>
-            </div>
+            {/* Doctor Filter Chips (Simple for 1 clinic, few doctors) */}
+            <section className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wide text-slate-500 mr-1">
+                Filter by Doctor:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedDoctorId("ALL")}
+                className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                  selectedDoctorId === "ALL"
+                    ? "bg-sky-700 text-white"
+                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                All Doctors ({doctors.length})
+              </button>
+              {doctors.map((doc) => (
+                <button
+                  key={doc.doctorId}
+                  type="button"
+                  onClick={() => setSelectedDoctorId(doc.doctorId)}
+                  className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                    selectedDoctorId === doc.doctorId
+                      ? "bg-sky-700 text-white"
+                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {doc.name} ({doc.specialty})
+                </button>
+              ))}
+            </section>
 
-            {isLoading ? (
-              <div className="p-8 text-center text-slate-500">
-                <Loader2 className="h-8 w-8 animate-spin mx-auto text-[#15803D]" />
-                <p className="mt-2">Loading queue...</p>
+            {/* 2. Today's Bookings */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-2.5 mb-4">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                  <CalendarCheck className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Today&apos;s Bookings
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Appointments booked by Anaya or the front desk
+                  </p>
+                </div>
               </div>
-            ) : filteredSlots.length === 0 ? (
-              <div className="p-8 text-center text-slate-500">
-                <Clock className="h-12 w-12 mx-auto text-slate-300" />
-                <p className="mt-2">No booked or walk-in patients in queue.</p>
-                <p className="text-sm">Open slots are not shown here.</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="bg-slate-50 text-left text-xs font-semibold text-slate-600 uppercase tracking-wider">
-                      <th className="px-4 py-3">Time</th>
-                      <th className="px-4 py-3">Patient</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Queue</th>
-                      <th className="px-4 py-3">Booked By</th>
-                      <th className="px-4 py-3 w-32">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredSlots.map((slot) => (
-                      <tr key={slot.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                          {formatTime(slot.slot_time)}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div>
-                            <p className="font-medium text-slate-900">
-                              {slot.patient_name || "—"}
-                            </p>
-                            {slot.client_user_id && (
-                              <p className="text-xs text-slate-500">Client ID: {slot.client_user_id.slice(0, 8)}...</p>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${getStatusBadge(slot.status)}`}>
-                            {slot.status.replace("_", " ")}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${getQueueStatusBadge(slot.queue_status)}`}>
-                            {slot.queue_status}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-sm text-slate-600">
-                          {slot.booked_by_type === "ai" ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">AI</span>
-                          ) : slot.booked_by_type === "clerk" ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">Clerk</span>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2">
-                            {/* Call Next Patient */}
-                            {slot.queue_status === "waiting" && (
-                              <button
-                                onClick={() => handleCallNext(slot)}
-                                disabled={callingSlotId === slot.id}
-                                className="min-h-10 rounded-xl bg-[#15803D] px-3 py-2 text-xs font-bold text-white transition hover:bg-green-800 disabled:opacity-60 flex items-center gap-1"
-                              >
-                                {callingSlotId === slot.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                  <>
-                                    <AlertCircle className="h-3.5 w-3.5" />
-                                    Call
-                                  </>
-                                )}
-                              </button>
-                            )}
 
-                            {/* Status Dropdown for Clerk Actions */}
-                            <div className="relative">
-                              <button
-                                className="min-h-10 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 flex items-center gap-1"
-                              >
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              </button>
-                              <div className="absolute right-0 top-full mt-1 rounded-xl bg-white border border-slate-200 shadow-lg py-1 min-w-[140px] z-10">
-                                <button
-                                  onClick={() => handleUpdateSlotStatus(slot, "walk_in")}
-                                  disabled={updatingSlotId === slot.id || slot.status === "walk_in"}
-                                  className="w-full text-left px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                                >
-                                  Mark Walk-In
-                                </button>
-                                <button
-                                  onClick={() => handleUpdateSlotStatus(slot, "blocked")}
-                                  disabled={updatingSlotId === slot.id || slot.status === "blocked"}
-                                  className="w-full text-left px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                                >
-                                  Block Slot
-                                </button>
-                                <button
-                                  onClick={() => handleUpdateSlotStatus(slot, "open")}
-                                  disabled={updatingSlotId === slot.id || slot.status === "open"}
-                                  className="w-full text-left px-3 py-2 text-sm text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
-                                >
-                                  Reopen Slot
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                        </td>
+              {filteredBookings.length === 0 ? (
+                <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  No bookings yet for this selection.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs font-bold uppercase tracking-wider text-slate-500">
+                        <th className="py-3 pr-4">Time</th>
+                        <th className="py-3 pr-4">Patient</th>
+                        <th className="py-3 pr-4">Doctor</th>
+                        <th className="py-3 pr-4">Symptoms</th>
+                        <th className="py-3 pr-4">Ref ID</th>
+                        <th className="py-3">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredBookings.map((b) => (
+                        <tr key={b.bookingId} className="hover:bg-slate-50">
+                          <td className="py-3 pr-4 font-bold text-slate-900 whitespace-nowrap">
+                            {b.displayTime}
+                            <span className="block text-xs font-normal text-slate-500">
+                              {b.date}
+                            </span>
+                          </td>
+                          <td className="py-3 pr-4">
+                            <p className="font-bold text-slate-900">
+                              {b.patientName}
+                              {b.age ? `, ${b.age}` : ""}
+                            </p>
+                            <p className="text-xs text-slate-500">{b.phone}</p>
+                          </td>
+                          <td className="py-3 pr-4">
+                            <p className="font-semibold text-slate-900">
+                              {b.doctorName}
+                            </p>
+                            <p className="text-xs text-slate-500">{b.specialty}</p>
+                          </td>
+                          <td className="py-3 pr-4 text-slate-700 max-w-xs">
+                            {b.symptoms || "—"}
+                          </td>
+                          <td className="py-3 pr-4 text-xs font-mono text-slate-600">
+                            {b.bookingId}
+                          </td>
+                          <td className="py-3">
+                            <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                              {b.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* 3. Today's Doctor Slots */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-2.5 mb-4">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
+                  <Stethoscope className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Today&apos;s Doctor Slots
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Live slot availability across clinic doctors
+                  </p>
+                </div>
               </div>
-            )}
-          </div>
-        )}
 
-        {!selectedClinicId && (
-          <div className="rounded-2xl bg-white p-8 text-center border border-slate-100">
-            <Clock className="h-16 w-16 mx-auto text-slate-300" />
-            <h3 className="mt-4 text-lg font-bold text-slate-900">Select a clinic to begin</h3>
-            <p className="mt-1 text-slate-500">Choose a clinic above to view doctor queues and manage patients.</p>
-          </div>
-        )}
+              {filteredSlots.length === 0 ? (
+                <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  No OPD slots scheduled for today (Sundays closed).
+                </p>
+              ) : (
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredSlots.map((slot) => {
+                    const isAvailable = slot.status === "AVAILABLE";
+                    return (
+                      <div
+                        key={slot.slotId}
+                        className={`flex items-center justify-between rounded-xl border p-3 ${
+                          isAvailable
+                            ? "border-emerald-200 bg-emerald-50/50"
+                            : "border-slate-200 bg-slate-50"
+                        }`}
+                      >
+                        <div>
+                          <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                            <Clock className="h-3.5 w-3.5 text-slate-500" />
+                            {slot.displayTime}
+                          </p>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            {slot.doctorName} • {slot.specialty}
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                            isAvailable
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-slate-200 text-slate-700"
+                          }`}
+                        >
+                          {slot.status}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
-        {selectedClinicId && !selectedDoctorId && doctors.length > 0 && (
-          <div className="rounded-2xl bg-white p-8 text-center border border-slate-100">
-            <User className="h-16 w-16 mx-auto text-slate-300" />
-            <h3 className="mt-4 text-lg font-bold text-slate-900">Select a doctor</h3>
-            <p className="mt-1 text-slate-500">Choose a doctor above to view their isolated queue.</p>
-          </div>
-        )}
+            {/* 4. Winter Advisories */}
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-2.5 mb-4">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
+                  <Snowflake className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Winter Care Advisories
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Warm clothing, fog safety, medicine stock &amp; emergency alerts
+                  </p>
+                </div>
+              </div>
 
-        {selectedClinicId && doctors.length === 0 && (
-          <div className="rounded-2xl bg-white p-8 text-center border border-slate-100">
-            <AlertCircle className="h-16 w-16 mx-auto text-amber-400" />
-            <h3 className="mt-4 text-lg font-bold text-slate-900">No doctors in this clinic</h3>
-            <p className="mt-1 text-slate-500">Add doctors to this clinic to manage their queues.</p>
-          </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {advisories.map((adv) => (
+                  <div
+                    key={adv.advisoryId}
+                    className={`rounded-xl border p-4 ${getAdvisoryStyle(adv.severity)}`}
+                  >
+                    <span className="inline-block rounded-full bg-white/80 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide">
+                      {adv.category}
+                    </span>
+                    <h3 className="mt-2 font-extrabold text-sm">{adv.title}</h3>
+                    <p className="mt-1 text-xs leading-relaxed opacity-90">
+                      {adv.message}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </>
         )}
       </main>
     </div>
   );
 }
+

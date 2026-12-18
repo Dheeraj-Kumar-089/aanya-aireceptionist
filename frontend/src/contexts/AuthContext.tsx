@@ -15,6 +15,8 @@ export interface Profile {
   created_at: string;
 }
 
+export type EmailOtpType = "signup" | "email";
+
 interface RegisterData {
   full_name: string;
   phone: string;
@@ -23,7 +25,6 @@ interface RegisterData {
   height_cm?: number;
   starting_weight_kg?: number;
   target_weight_kg?: number;
-  join_permission_code: string;
 }
 
 interface AuthContextValue {
@@ -31,7 +32,9 @@ interface AuthContextValue {
   profile: Profile | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<Profile>;
-  signUp: (data: RegisterData) => Promise<boolean>;
+  signUp: (data: RegisterData) => Promise<EmailOtpType>;
+  verifyEmailOtp: (email: string, token: string, otpType?: EmailOtpType) => Promise<void>;
+  resendEmailOtp: (email: string, otpType?: EmailOtpType) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -96,25 +99,72 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return person as Profile;
   };
 
-  const signUp = async (data: RegisterData) => {
-    const code = data.join_permission_code.trim();
-    if (!code) throw new Error("Enter your Join Permission Code to create an account.");
-    const { data: isValid, error: verificationError } = await supabase.rpc("verify_join_permission_code", { p_code: code, p_expected_type: "client" });
-    if (verificationError) throw new Error("Unable to verify the Join Permission Code. Please try again.");
-    if (!isValid) throw new Error("That Join Permission Code is invalid or inactive. Check it and try again.");
+  const signUp = async (data: RegisterData): Promise<EmailOtpType> => {
+    const cleanEmail = data.email.trim();
     const { data: signup, error } = await supabase.auth.signUp({
-      email: data.email,
+      email: cleanEmail,
       password: data.password,
       options: {
         emailRedirectTo: new URL("/select-organization", window.location.origin).href,
         data: {
-          full_name: data.full_name,
-          phone: data.phone,
+          full_name: data.full_name.trim(),
+          phone: data.phone.trim(),
         },
       },
     });
     if (error) throw error;
-    return Boolean(signup.session);
+
+    // If Confirm Email is disabled in Supabase, signUp returns an active session immediately.
+    // Sign out that unverified session and trigger an explicit Email OTP challenge.
+    if (signup.session) {
+      await supabase.auth.signOut();
+      setUser(null);
+      setProfile(null);
+      const { error: otpError } = await supabase.auth.signInWithOtp({
+        email: cleanEmail,
+        options: { shouldCreateUser: false },
+      });
+      if (otpError) throw otpError;
+      return "email";
+    }
+
+    return "signup";
+  };
+
+  const verifyEmailOtp = async (
+    email: string,
+    token: string,
+    otpType: EmailOtpType = "signup"
+  ) => {
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: email.trim(),
+      token: token.trim(),
+      type: otpType,
+    });
+    if (error) throw error;
+    if (data.user) {
+      await refreshProfile();
+    }
+  };
+
+  const resendEmailOtp = async (
+    email: string,
+    otpType: EmailOtpType = "signup"
+  ) => {
+    const cleanEmail = email.trim();
+    if (otpType === "email") {
+      const { error } = await supabase.auth.signInWithOtp({
+        email: cleanEmail,
+        options: { shouldCreateUser: false },
+      });
+      if (error) throw error;
+      return;
+    }
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email: cleanEmail,
+    });
+    if (error) throw error;
   };
 
   const signOut = async () => {
@@ -124,7 +174,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
   };
 
-  return <AuthContext.Provider value={{ user, profile, loading, signIn, signUp, signOut, refreshProfile }}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        loading,
+        signIn,
+        signUp,
+        verifyEmailOtp,
+        resendEmailOtp,
+        signOut,
+        refreshProfile,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {
@@ -132,3 +198,4 @@ export function useAuth() {
   if (!value) throw new Error("useAuth must be used within AuthProvider");
   return value;
 }
+
