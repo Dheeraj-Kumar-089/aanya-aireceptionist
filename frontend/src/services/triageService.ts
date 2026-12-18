@@ -1,241 +1,207 @@
-/**
- * AI Triage & Smart Clinic Flow — Pluggable ML Model Layer
- *
- * All triage logic lives in this single isolated service file. Teammates can
- * replace the rule-based mock engine below with a real AI/ML model API endpoint
- * without touching any UI or Supabase components.
- *
- * TODO: Replace the mock engine in `runTriage()` with an external AI/ML model
- * API endpoint. The function signature and TypeScript interfaces below are the
- * contract — keep them stable so UI and Supabase code never needs to change.
- */
+import type {
+  ChatApiResponse,
+  ChatRequestPayload,
+  DashboardData,
+  Doctor,
+  EmergencyContacts,
+  SlotRecord,
+  VoiceLanguage,
+} from "@/types";
 
-export type Severity = "urgent" | "routine";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
-export interface TriageInput {
-  /** Free-text symptoms entered or spoken by the client. */
-  symptoms: string;
-  /** Optional client user id (nullable for guests). */
-  client_user_id?: string | null;
+export function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
 }
 
-export interface TriageResponse {
-  /** The next focused follow-up question to ask the client (one at a time). */
-  nextQuestion: string | null;
-  /** Whether the symptoms indicate urgent / severe signs. */
-  isUrgent: boolean;
-  /** Computed severity level. */
-  severity: Severity;
-  /** Recommended action for the client. */
-  recommendedAction: string;
-  /** Emergency numbers to show when urgent. */
-  emergencyNumbers: string[];
-  /** Whether triage is complete (no more questions needed). */
-  isComplete: boolean;
+export function wsUrl(path: string): string {
+  if (API_BASE) {
+    return `${API_BASE.replace(/^http/i, "ws")}${path}`;
+  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${path}`;
 }
 
-export interface TriageSession {
-  id: string;
-  symptoms: string;
-  answers: Record<string, string>;
-  step: "symptoms" | "questioning" | "decision";
-  currentQuestionIndex: number;
-  response: TriageResponse | null;
-}
+export const DEFAULT_EMERGENCY_CONTACTS: EmergencyContacts = {
+  emergencyHelpline: "08448025624",
+  ambulanceDispatch: "09350538741",
+  nationalEmergency: "112",
+  nationalAmbulance: "108",
+  receptionDesk: "011-22811700",
+};
 
-/**
- * Red-flag keywords that immediately trigger an Urgent severity decision.
- * Never attempts to diagnose — only routes to emergency care.
- */
-const RED_FLAG_KEYWORDS = [
+const RED_FLAG_PHRASES = [
   "chest pain",
+  "chest pressure",
+  "chest tightness",
   "can't breathe",
   "cannot breathe",
   "trouble breathing",
   "difficulty breathing",
   "shortness of breath",
   "unconscious",
-  "unresponsive",
+  "passed out",
+  "fainted",
   "severe bleeding",
-  "severe worsening",
-  "getting worse quickly",
-  "stroke",
   "heart attack",
   "seizure",
-  "choking",
-  "suicidal",
-  "overdose",
+  "ambulance",
+  "seene me dard",
+  "seene mein dard",
+  "saans nahi",
+  "saans phool",
+  "behosh",
+  "सीने में दर्द",
+  "सांस नहीं",
+  "सांस लेने में तकलीफ",
+  "बेहोश",
 ];
 
-/**
- * Routine symptom keywords that suggest a non-urgent visit.
- */
-const ROUTINE_KEYWORDS = [
-  "fever",
-  "cough",
-  "cold",
-  "headache",
-  "sore throat",
-  "rash",
-  "sprain",
-  "minor cut",
-  "allergy",
-  "fatigue",
-  "nausea",
-];
+const CLAUSE_SPLIT = /[,.;!?।]|\b(?:but|however|lekin|par|magar)\b|लेकिन|पर|मगर/i;
+const PRE_NEG =
+  /(?:^|[\s,.;!?।])(no|not|without|never|none|don't|dont|nahi|nahin|bina|नहीं|बिना)(?=$|[\s,.;!?।])/i;
+const POST_HI_NEG =
+  /^\s*(?:toh\s+|bhi\s+)?(?:nahi|nahin|naa|mat|नहीं|नही)(?=$|[\s,.;!?।])/i;
 
-/**
- * Follow-up questions asked one at a time to assess severity.
- * Each question targets a specific red-flag indicator.
- */
-export const FOLLOW_UP_QUESTIONS = [
-  "Are you experiencing chest pain, pressure, or tightness?",
-  "Are you having trouble breathing or shortness of breath?",
-  "Are you feeling faint, dizzy, or losing consciousness?",
-  "Do you have severe or uncontrolled bleeding?",
-  "Are you experiencing sudden weakness, numbness, or trouble speaking?",
-];
-
-/**
- * Normalize text for keyword matching.
- */
-function normalize(text: string): string {
-  return text.toLowerCase().trim();
+export function hasLocalRedFlag(text: string): boolean {
+  const lower = text.toLowerCase();
+  for (const phrase of RED_FLAG_PHRASES) {
+    const idx = lower.indexOf(phrase);
+    if (idx === -1) continue;
+    const before = lower.slice(Math.max(0, idx - 50), idx).split(CLAUSE_SPLIT).pop() || "";
+    const after = lower.slice(idx + phrase.length, idx + phrase.length + 30).split(CLAUSE_SPLIT)[0] || "";
+    if (!PRE_NEG.test(before) && !POST_HI_NEG.test(after)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-/**
- * Check if any red-flag keyword is present in the text.
- */
-function hasRedFlag(text: string): boolean {
-  const lower = normalize(text);
-  return RED_FLAG_KEYWORDS.some((kw) => lower.includes(kw));
+export async function sendChatMessage(
+  payload: ChatRequestPayload
+): Promise<ChatApiResponse> {
+  const res = await fetch(apiUrl("/api/chat"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.message || data?.error || "Failed to contact Aanya.");
+  }
+  return data as ChatApiResponse;
 }
 
-/**
- * Check if any routine keyword is present in the text.
- */
-function hasRoutine(text: string): boolean {
-  const lower = normalize(text);
-  return ROUTINE_KEYWORDS.some((kw) => lower.includes(kw));
+export async function sendVoiceWav(
+  wavBlob: Blob,
+  opts: { sessionId?: string | null; language?: VoiceLanguage } = {}
+): Promise<ChatApiResponse & { transcript?: string; sttUnavailable?: boolean }> {
+  const params = new URLSearchParams();
+  if (opts.sessionId) params.set("sessionId", opts.sessionId);
+  if (opts.language) params.set("language", opts.language);
+
+  const res = await fetch(apiUrl(`/api/voice?${params.toString()}`), {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav" },
+    body: wavBlob,
+  });
+  const data = await res.json();
+  if (!res.ok && !data?.sttUnavailable) {
+    throw new Error(data?.message || "Failed to process voice audio.");
+  }
+  return data;
 }
 
-/**
- * Rule-based mock triage engine.
- *
- * Detects red-flag keywords (chest pain, can't breathe, unconscious, etc.) as
- * Urgent, and routine symptoms (fever, cough, cold, etc.) as Routine.
- * Asks one focused follow-up question at a time until a decision is reached.
- *
- * TODO: Replace with external AI/ML model API endpoint.
- */
-export function runTriage(input: TriageInput): TriageResponse {
-  // TODO: Replace with external AI/ML model API endpoint
-  const { symptoms } = input;
-  const lower = normalize(symptoms);
+export function notifyCallDisconnect(
+  callId: string,
+  reason = "Caller left mid-conversation"
+): void {
+  const url = apiUrl(`/api/calls/${encodeURIComponent(callId)}/disconnect`);
+  const body = JSON.stringify({ reason });
+  if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+    const blob = new Blob([body], { type: "application/json" });
+    navigator.sendBeacon(url, blob);
+    return;
+  }
+  void fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+    keepalive: true,
+  }).catch(() => {});
+}
 
-  // Step 1: Immediate red-flag detection → Urgent, halt booking
-  if (hasRedFlag(lower)) {
-    return {
-      nextQuestion: null,
-      isUrgent: true,
-      severity: "urgent",
-      recommendedAction:
-        "Seek emergency care immediately. Do not book a routine appointment.",
-      emergencyNumbers: ["112", "108"],
-      isComplete: true,
-    };
+export async function resolveCallbackAlert(callId: string): Promise<void> {
+  const res = await fetch(
+    apiUrl(`/api/calls/${encodeURIComponent(callId)}/callback-resolved`),
+    { method: "POST" }
+  );
+  if (!res.ok) {
+    throw new Error("Failed to mark callback completed.");
+  }
+}
+
+export function subscribeClinicEvents(
+  onMessage: (eventType: string, payload: unknown) => void,
+  onStatusChange?: (connected: boolean) => void
+): () => void {
+  const es = new EventSource(apiUrl("/api/events"));
+
+  es.onopen = () => onStatusChange?.(true);
+  es.onerror = () => onStatusChange?.(false);
+
+  const eventNames = [
+    "snapshot",
+    "call:updated",
+    "call:disconnected",
+    "call:callback_resolved",
+    "call:logged",
+    "escalation:created",
+    "booking:created",
+  ];
+
+  for (const name of eventNames) {
+    es.addEventListener(name, (e: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(e.data);
+        onMessage(name, parsed.payload ?? parsed);
+      } catch {
+        // ignore malformed SSE event
+      }
+    });
   }
 
-  // Step 2: Routine symptoms → ask follow-up questions one at a time
-  if (hasRoutine(lower) || symptoms.length > 0) {
-    return {
-      nextQuestion: FOLLOW_UP_QUESTIONS[0],
-      isUrgent: false,
-      severity: "routine",
-      recommendedAction:
-        "Answer the follow-up question so we can assess the right care path.",
-      emergencyNumbers: [],
-      isComplete: false,
-    };
-  }
-
-  // No symptoms entered yet
-  return {
-    nextQuestion: null,
-    isUrgent: false,
-    severity: "routine",
-    recommendedAction: "Please share your symptoms to begin triage.",
-    emergencyNumbers: [],
-    isComplete: false,
+  return () => {
+    es.close();
   };
 }
 
-/**
- * Evaluate a follow-up answer against red-flag keywords.
- * Returns the next question if more assessment is needed, or a final decision.
- *
- * @param answer - The client's answer to the current follow-up question
- * @param questionIndex - Index of the question that was just answered (0-based)
- */
-export function evaluateFollowUp(answer: string, questionIndex: number): TriageResponse {
-  const lower = normalize(answer);
-
-  if (hasRedFlag(lower)) {
-    return {
-      nextQuestion: null,
-      isUrgent: true,
-      severity: "urgent",
-      recommendedAction:
-        "Seek emergency care immediately. Do not book a routine appointment.",
-      emergencyNumbers: ["112", "108"],
-      isComplete: true,
-    };
+export async function fetchDashboard(): Promise<DashboardData> {
+  const res = await fetch(apiUrl("/api/dashboard"));
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.message || "Failed to load dashboard.");
   }
-
-  // No red flags in this answer
-  const nextIndex = questionIndex + 1;
-  if (nextIndex < FOLLOW_UP_QUESTIONS.length) {
-    // Ask the next follow-up question
-    return {
-      nextQuestion: FOLLOW_UP_QUESTIONS[nextIndex],
-      isUrgent: false,
-      severity: "routine",
-      recommendedAction:
-        "Answer the follow-up question so we can assess the right care path.",
-      emergencyNumbers: [],
-      isComplete: false,
-    };
-  }
-
-  // All follow-up questions answered without red flags → Routine decision
-  return {
-    nextQuestion: null,
-    isUrgent: false,
-    severity: "routine",
-    recommendedAction:
-      "No urgent signs detected. You may proceed to book a routine clinic slot.",
-    emergencyNumbers: [],
-    isComplete: true,
-  };
+  return data as DashboardData;
 }
 
-/**
- * Get the nearest low-wait clinic for emergency routing.
- * Returns a mock fallback list if none are seeded yet.
- */
-export function getEmergencyClinic(): {
-  name: string;
-  address: string;
-  phone: string;
-  wait_status: "low" | "moderate" | "high";
-  is_emergency_capable: boolean;
-} | null {
-  // Mock fallback — replaced by real DB lookup in the UI layer.
-  return {
-    name: "LivelyLife Central Clinic",
-    address: "12 Wellness Street, Springfield",
-    phone: "555-0100",
-    wait_status: "low",
-    is_emergency_capable: true,
-  };
+export async function fetchDoctors(): Promise<Doctor[]> {
+  const res = await fetch(apiUrl("/api/doctors"));
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || "Failed to load doctors.");
+  return (data.doctors ?? []) as Doctor[];
+}
+
+export async function fetchSlots(params?: {
+  doctorId?: string;
+  date?: string;
+}): Promise<SlotRecord[]> {
+  const search = new URLSearchParams();
+  if (params?.doctorId) search.set("doctorId", params.doctorId);
+  if (params?.date) search.set("date", params.date);
+  const query = search.toString();
+  const res = await fetch(apiUrl(`/api/slots${query ? `?${query}` : ""}`));
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || "Failed to load slots.");
+  return (data.slots ?? []) as SlotRecord[];
 }

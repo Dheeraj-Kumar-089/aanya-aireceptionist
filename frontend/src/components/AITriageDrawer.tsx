@@ -1,602 +1,550 @@
-"use client";
-
-import { useState, useRef, useEffect, useCallback } from "react";
-import { X, Mic, AlertCircle, CheckCircle, Clock, MapPin, Phone, Loader2, ChevronRight } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { useState, useRef, useEffect, useCallback, type FormEvent } from "react";
 import {
-  runTriage,
-  evaluateFollowUp,
-  getEmergencyClinic,
-  type TriageResponse,
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
+  Mic,
+  MicOff,
+  PhoneCall,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import {
+  DEFAULT_EMERGENCY_CONTACTS,
+  hasLocalRedFlag,
+  notifyCallDisconnect,
+  sendChatMessage,
 } from "@/services/triageService";
+import { useAanyaVoice } from "@/hooks/useAanyaVoice";
+import type {
+  BookingRecord,
+  ChatApiResponse,
+  ChatMessage,
+  EmergencyContacts,
+  SafetyCheckStatus,
+  TelemetryMetrics,
+  VoiceLanguage,
+} from "@/types";
 
-type Step = "idle" | "symptoms" | "questioning" | "decision" | "clinicPicker" | "slotPicker" | "confirmBooking" | "booked" | "emergency";
-
-interface Clinic {
-  id: string;
-  name: string;
-  address: string;
-  phone: string;
-  wait_status: "low" | "moderate" | "high";
-  is_emergency_capable: boolean;
+interface AITriageDrawerProps {
+  inline?: boolean;
+  onBookingOrEscalation?: () => void;
 }
 
-interface DoctorSlot {
-  id: string;
-  doctor_id: string;
-  slot_date: string;
-  slot_time: string;
-  status: string;
-  doctor_name: string;
-  doctor_specialty: string;
-}
+const DEMO_SCENARIOS = [
+  {
+    id: "en-booking",
+    label: "Demo 1: Ramesh (EN Fever)",
+    language: "en-IN" as VoiceLanguage,
+    message:
+      "Hi, I'm Ramesh, 68 years old. I've had fever and cough for 2 days and need a doctor today.",
+  },
+  {
+    id: "hi-booking",
+    label: "Demo 2: रमेश (Hindi बुखार)",
+    language: "hi-IN" as VoiceLanguage,
+    message:
+      "नमस्ते, मेरा नाम रमेश है, उम्र 68 साल। मुझे दो दिन से बुखार और खांसी है, आज डॉक्टर से मिलना है।",
+  },
+  {
+    id: "emergency",
+    label: "Demo 3: Chest Pain (Emergency)",
+    language: "en-IN" as VoiceLanguage,
+    message: "Suddenly having severe chest pain and trouble breathing!",
+  },
+];
 
-interface BookingState {
-  selectedClinic: Clinic | null;
-  selectedSlot: DoctorSlot | null;
-  patientName: string;
-}
-
-export function AITriageDrawer() {
-  const [isOpen, setIsOpen] = useState(false);
-  const [step, setStep] = useState<Step>("idle");
-  const [symptoms, setSymptoms] = useState("");
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [triageResponse, setTriageResponse] = useState<TriageResponse | null>(null);
+export function AITriageDrawer({
+  inline = false,
+  onBookingOrEscalation,
+}: AITriageDrawerProps) {
+  const [isOpen, setIsOpen] = useState(inline);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: "welcome",
+      role: "assistant",
+      text: "Hello, this is Aanya at City Hospital Winter Care Desk. How are you feeling today? आप हिंदी या अंग्रेज़ी में बात कर सकते हैं।",
+      timestamp: new Date().toISOString(),
+    },
+  ]);
+  const [input, setInput] = useState("");
+  const [language, setLanguage] = useState<VoiceLanguage>("auto");
+  const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [clinics, setClinics] = useState<Clinic[]>([]);
-  const [slots, setSlots] = useState<DoctorSlot[]>([]);
-  const [booking, setBooking] = useState<BookingState>({
-    selectedClinic: null,
-    selectedSlot: null,
-    patientName: "",
+  const [emergencyContacts, setEmergencyContacts] =
+    useState<EmergencyContacts | null>(null);
+  const [latestBooking, setLatestBooking] = useState<BookingRecord | null>(null);
+  const [telemetry, setTelemetry] = useState<TelemetryMetrics>({
+    sttMs: 0,
+    llmMs: 0,
+    ttsMs: 0,
   });
-  const [showAuthPrompt, setShowAuthPrompt] = useState(false);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const symptomsRef = useRef<HTMLTextAreaElement>(null);
-  const questionRef = useRef<HTMLDivElement>(null);
+  const [safetyStatus, setSafetyStatus] = useState<SafetyCheckStatus>({
+    status: "clear",
+  });
 
-  // Load clinics on mount
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const sessionResolvedRef = useRef(false);
+
   useEffect(() => {
-    loadClinics();
-  }, []);
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isLoading]);
 
-  // Focus symptoms textarea when step changes to symptoms
+  // Abnormal mid-call disconnect watchdog on tab unload
   useEffect(() => {
-    if (step === "symptoms") {
-      setTimeout(() => symptomsRef.current?.focus(), 100);
-    }
-  }, [step]);
+    const handleUnload = () => {
+      if (sessionId && !sessionResolvedRef.current) {
+        notifyCallDisconnect(sessionId, "Caller closed tab mid-triage");
+      }
+    };
+    window.addEventListener("beforeunload", handleUnload);
+    return () => window.removeEventListener("beforeunload", handleUnload);
+  }, [sessionId]);
 
-  // Scroll to latest question
-  useEffect(() => {
-    if (step === "questioning" && questionRef.current) {
-      questionRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, [step, currentQuestionIndex]);
+  const applyResponseToState = useCallback(
+    (res: ChatApiResponse, userTranscript?: string) => {
+      if (res.sessionId) setSessionId(res.sessionId);
+      if (res.telemetry) setTelemetry(res.telemetry);
+      if (res.safetyCheck) setSafetyStatus(res.safetyCheck);
 
-  const loadClinics = async () => {
-    const { data, error } = await supabase
-      .from("clinics")
-      .select("id, name, address, phone, wait_status, is_emergency_capable")
-      .order("wait_status", { ascending: true });
-    if (!error && data) setClinics(data as Clinic[]);
+      if (res.escalated) {
+        sessionResolvedRef.current = true;
+        setEmergencyContacts(res.emergencyContacts || DEFAULT_EMERGENCY_CONTACTS);
+        setSafetyStatus({
+          status: "emergency",
+          category: res.safetyCheck?.category || "medical_emergency",
+          matchedTriggers: res.safetyCheck?.matchedTriggers || [],
+        });
+      }
+      if (res.booking) {
+        sessionResolvedRef.current = true;
+        setLatestBooking(res.booking);
+      }
+      if (res.escalated || res.booking) {
+        onBookingOrEscalation?.();
+      }
+
+      const additions: ChatMessage[] = [];
+      if (userTranscript) {
+        additions.push({
+          id: `user-${Date.now()}`,
+          role: "user",
+          text: userTranscript,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      additions.push({
+        id: `assistant-${Date.now() + 1}`,
+        role: "assistant",
+        text: res.reply,
+        timestamp: new Date().toISOString(),
+        escalated: res.escalated,
+        booking: res.booking ?? null,
+      });
+
+      setMessages((prev) => [...prev, ...additions]);
+    },
+    [onBookingOrEscalation]
+  );
+
+  const submitMessageRef = useRef<
+    ((rawText: string, langOverride?: VoiceLanguage) => Promise<void>) | null
+  >(null);
+
+  const {
+    isListening,
+    isSpeaking,
+    partialTranscript,
+    startListening,
+    stopListening,
+    stopSpeaking,
+    playReplyAudio,
+  } = useAanyaVoice({
+    sessionId,
+    language,
+    voiceOutputEnabled,
+    onVoiceTurnResult: (data) => {
+      applyResponseToState(data, data.transcript);
+    },
+    onTranscriptFallback: (transcript) => {
+      void submitMessageRef.current?.(transcript);
+    },
+    onError: (msg) => setError(msg),
+  });
+
+  const submitMessage = useCallback(
+    async (rawText: string, langOverride?: VoiceLanguage) => {
+      const clean = rawText.trim();
+      if (!clean || isLoading) return;
+
+      stopSpeaking();
+      setError(null);
+      setInput("");
+
+      if (hasLocalRedFlag(clean)) {
+        setEmergencyContacts(DEFAULT_EMERGENCY_CONTACTS);
+        setSafetyStatus({ status: "emergency" });
+      }
+
+      const userMsg: ChatMessage = {
+        id: `user-${Date.now()}`,
+        role: "user",
+        text: clean,
+        timestamp: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      setIsLoading(true);
+
+      try {
+        const res = await sendChatMessage({
+          sessionId,
+          message: clean,
+          language: langOverride || language,
+          includeAudio: voiceOutputEnabled,
+        });
+        applyResponseToState(res);
+        playReplyAudio(res.audioBase64, res.reply, res.language);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not connect to backend. Check that server is running on port 3000."
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [
+      applyResponseToState,
+      isLoading,
+      language,
+      playReplyAudio,
+      sessionId,
+      stopSpeaking,
+      voiceOutputEnabled,
+    ]
+  );
+
+  submitMessageRef.current = submitMessage;
+
+  const handleFormSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitMessage(input);
   };
 
-  const loadSlots = async (clinicId: string) => {
-    const { data, error } = await supabase
-      .from("doctor_slots")
-      .select(`
-        id,
-        doctor_id,
-        slot_date,
-        slot_time,
-        status,
-        doctors!inner(name, specialty)
-      `)
-      .eq("doctors.clinic_id", clinicId)
-      .eq("status", "open")
-      .order("slot_date", { ascending: true })
-      .order("slot_time", { ascending: true });
-    if (!error && data) {
-      setSlots(
-        data.map((s) => ({
-          id: s.id,
-          doctor_id: s.doctor_id,
-          slot_date: s.slot_date,
-          slot_time: s.slot_time,
-          status: s.status,
-          doctor_name: (s.doctors as any).name,
-          doctor_specialty: (s.doctors as any).specialty,
-        }))
-      );
-    }
-  };
-
-  const handleStartTriage = useCallback(async () => {
-    if (!symptoms.trim()) return;
-    setIsLoading(true);
-    setError(null);
-
-    const response = runTriage({ symptoms, client_user_id: null });
-    setTriageResponse(response);
-
-    if (response.isUrgent) {
-      setStep("emergency");
-    } else if (response.isComplete) {
-      setStep("clinicPicker");
+  const handleMicToggle = () => {
+    if (isListening) {
+      void stopListening();
     } else {
-      setStep("questioning");
-      setCurrentQuestionIndex(0);
-    }
-    setIsLoading(false);
-  }, [symptoms]);
-
-  const handleAnswerQuestion = useCallback(async (answer: string) => {
-    if (!answer.trim()) return;
-    setIsLoading(true);
-    setError(null);
-
-    const question = triageResponse?.nextQuestion || "";
-    setAnswers((prev) => ({ ...prev, [question]: answer }));
-
-    const response = evaluateFollowUp(answer, currentQuestionIndex);
-    setTriageResponse(response);
-
-    if (response.isUrgent) {
-      setStep("emergency");
-    } else if (response.isComplete) {
-      setStep("clinicPicker");
-    } else {
-      setCurrentQuestionIndex((i) => i + 1);
-    }
-    setIsLoading(false);
-  }, [triageResponse]);
-
-  const handleClinicSelect = useCallback(async (clinic: Clinic) => {
-    setBooking((prev) => ({ ...prev, selectedClinic: clinic, selectedSlot: null }));
-    await loadSlots(clinic.id);
-    setStep("slotPicker");
-  }, []);
-
-  const handleSlotSelect = useCallback((slot: DoctorSlot) => {
-    setBooking((prev) => ({ ...prev, selectedSlot: slot }));
-    setStep("confirmBooking");
-  }, []);
-
-  const handleConfirmBooking = useCallback(async () => {
-    if (!booking.selectedSlot || !booking.patientName.trim()) return;
-    setIsLoading(true);
-    setError(null);
-
-    // Get current user (may be null for guests)
-    const { data: { user } } = await supabase.auth.getUser();
-
-    const { data, error } = await supabase.rpc("book_doctor_slot", {
-      p_slot_id: booking.selectedSlot.id,
-      p_patient_name: booking.patientName.trim(),
-      p_client_user_id: user?.id ?? null,
-    });
-
-    if (error) {
-      setError(error.message);
-      setIsLoading(false);
-      return;
-    }
-
-    const result = data?.[0];
-    if (result?.booked) {
-      setStep("booked");
-    } else {
-      setError(result?.message || "Booking failed. Please try another slot.");
-    }
-    setIsLoading(false);
-  }, [booking.selectedSlot, booking.patientName]);
-
-  const handleReset = useCallback(() => {
-    setStep("idle");
-    setSymptoms("");
-    setAnswers({});
-    setCurrentQuestionIndex(0);
-    setTriageResponse(null);
-    setError(null);
-    setBooking({ selectedClinic: null, selectedSlot: null, patientName: "" });
-    setShowAuthPrompt(false);
-  }, []);
-
-  const handleClose = useCallback(() => {
-    setIsOpen(false);
-    // Keep state so user can resume; or reset if preferred
-  }, []);
-
-  const getWaitStatusColor = (status: string) => {
-    switch (status) {
-      case "low": return "bg-emerald-100 text-emerald-800";
-      case "moderate": return "bg-amber-100 text-amber-800";
-      case "high": return "bg-red-100 text-red-800";
-      default: return "bg-slate-100 text-slate-800";
+      void startListening();
     }
   };
 
-  const formatTime = (time: string) => {
-    const [h, m] = time.split(":");
-    const hour = parseInt(h, 10);
-    const ampm = hour >= 12 ? "PM" : "AM";
-    const displayHour = hour % 12 || 12;
-    return `${displayHour}:${m} ${ampm}`;
+  const handleReset = () => {
+    stopSpeaking();
+    if (isListening) void stopListening();
+    sessionResolvedRef.current = false;
+    setSessionId(null);
+    setEmergencyContacts(null);
+    setLatestBooking(null);
+    setError(null);
+    setSafetyStatus({ status: "clear" });
+    setTelemetry({ sttMs: 0, llmMs: 0, ttsMs: 0 });
+    setMessages([
+      {
+        id: "welcome-reset",
+        role: "assistant",
+        text: "Hello, this is Aanya at City Hospital Winter Care Desk. How are you feeling today? आप हिंदी या अंग्रेज़ी में बात कर सकते हैं।",
+        timestamp: new Date().toISOString(),
+      },
+    ]);
   };
 
-  if (!isOpen) {
+  if (!inline && !isOpen) {
     return (
       <button
+        type="button"
         onClick={() => setIsOpen(true)}
-        className="fixed bottom-6 right-6 z-50 rounded-2xl bg-[#15803D] p-4 shadow-xl shadow-green-900/20 transition hover:bg-green-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-green-500/50"
-        aria-label="Open AI Triage Assistant"
+        className="fixed bottom-6 right-6 z-50 inline-flex items-center gap-2 rounded-2xl bg-[#15803D] px-5 py-4 font-bold text-white shadow-xl shadow-green-900/20 transition hover:bg-green-800"
+        aria-label="Talk to Aanya"
       >
-        <svg className="h-7 w-7 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-        </svg>
+        <Mic className="h-5 w-5" />
+        <span>Talk to Aanya</span>
       </button>
     );
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-end md:justify-center pb-[env(safe-area-inset-bottom)]">
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/30 backdrop-blur-sm transition-opacity"
-        onClick={handleClose}
-        aria-hidden="true"
-      />
-
-      {/* Drawer */}
-      <div className="relative w-full max-w-md md:max-w-lg h-[90vh] md:h-[85vh] bg-white rounded-t-3xl shadow-2xl flex flex-col overflow-hidden animate-slide-up">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 sticky top-0 bg-white/95 backdrop-blur z-10">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-100 text-[#15803D]">
-              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-              </svg>
-            </div>
-            <span className="font-bold text-slate-900">AI Triage Assistant</span>
+  const cardContent = (
+    <div
+      className={`flex flex-col overflow-hidden bg-white ${
+        inline
+          ? "h-[680px] w-full rounded-3xl border border-emerald-100 shadow-lg"
+          : "relative h-[90vh] w-full max-w-lg rounded-t-3xl shadow-2xl md:h-[85vh]"
+      }`}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-slate-100 bg-white px-4 py-3">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-[#15803D]">
+            <Mic className="h-5 w-5" />
           </div>
-          <button
-            onClick={handleClose}
-            className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 transition"
-            aria-label="Close"
+          <div>
+            <p className="font-bold text-slate-900 leading-tight">
+              Aanya — Winter Care Desk
+            </p>
+            <p className="text-xs text-slate-500">
+              100% AWS · Transcribe + Bedrock + Polly Kajal
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <select
+            aria-label="Voice language"
+            value={language}
+            onChange={(e) => setLanguage(e.target.value as VoiceLanguage)}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700"
           >
-            <X className="h-5 w-5" />
+            <option value="auto">Auto (EN / HI)</option>
+            <option value="en-IN">English (IN)</option>
+            <option value="hi-IN">Hindi (IN)</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              if (voiceOutputEnabled) stopSpeaking();
+              setVoiceOutputEnabled((v) => !v);
+            }}
+            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+            aria-label={voiceOutputEnabled ? "Mute voice reply" : "Enable voice reply"}
+          >
+            {voiceOutputEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
           </button>
-        </div>
-
-        {/* Safety Badge */}
-        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-amber-800">
-            <AlertCircle className="h-4 w-4 flex-shrink-0" />
-            <span>No Diagnosis • Safe Routing</span>
-          </div>
-        </div>
-
-        {/* Auth Prompt */}
-        {showAuthPrompt && (
-          <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-3">
-            <div className="flex items-center justify-between text-sm text-emerald-800">
-              <span>Please log in to book appointments</span>
-              <button
-                onClick={() => { setShowAuthPrompt(false); handleClose(); }}
-                className="text-emerald-700 font-semibold hover:underline"
-              >
-                Log In
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {/* Step: Idle / Welcome */}
-          {step === "idle" && (
-            <div className="space-y-4 text-center py-8">
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-100 text-[#15803D]">
-                <svg className="h-8 w-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                </svg>
-              </div>
-              <h3 className="text-xl font-extrabold text-slate-900">How can I help?</h3>
-              <p className="text-slate-600">Share your symptoms and I'll guide you to the right care — safely and securely.</p>
-              <button
-                onClick={() => setStep("symptoms")}
-                className="mx-auto w-full min-h-12 rounded-xl bg-[#15803D] px-5 py-3 font-bold text-white transition hover:bg-green-800"
-              >
-                Start Triage
-              </button>
-            </div>
-          )}
-
-          {/* Step: Share Symptoms */}
-          {step === "symptoms" && (
-            <div className="space-y-4">
-              <h3 className="text-lg font-bold text-slate-900">Step 1: Share Your Symptoms</h3>
-              <p className="text-sm text-slate-600">Type or speak what you're experiencing. I'll ask follow-up questions to assess urgency.</p>
-              <textarea
-                ref={symptomsRef}
-                value={symptoms}
-                onChange={(e) => setSymptoms(e.target.value)}
-                placeholder="e.g., I've had a fever and cough for two days..."
-                className="field-input min-h-[100px] resize-none"
-                rows={4}
-                aria-label="Describe your symptoms"
-              />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-                    if (!SpeechRecognition) { setError("Voice input is not supported in this browser. Please type your symptoms."); return; }
-                    const recognition = new SpeechRecognition();
-                    recognition.lang = "en-IN";
-                    recognition.onresult = (event: any) => setSymptoms(event.results[0][0].transcript);
-                    recognition.start();
-                  }}
-                  className="flex-1 min-h-12 rounded-xl border border-slate-200 bg-white px-4 py-3 font-semibold text-slate-700 transition hover:bg-slate-50"
-                  disabled={isLoading}
-                >
-                  <Mic className="h-5 w-5 mr-2" />
-                  Speak
-                </button>
-                <button
-                  onClick={handleStartTriage}
-                  disabled={isLoading || !symptoms.trim()}
-                  className="flex-1 min-h-12 rounded-xl bg-[#15803D] px-5 py-3 font-bold text-white transition hover:bg-green-800 disabled:opacity-60"
-                >
-                  {isLoading ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : "Continue"}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Step: Questioning (one at a time) */}
-          {step === "questioning" && triageResponse && (
-            <div className="space-y-4" ref={questionRef}>
-              <div className="flex items-center justify-between text-sm text-slate-500">
-                <span>Question {currentQuestionIndex + 1}</span>
-                <span className="font-medium text-slate-700">Assessing severity...</span>
-              </div>
-              <div className="rounded-2xl bg-emerald-50 p-4 border border-emerald-100">
-                <p className="font-semibold text-slate-900">{triageResponse.nextQuestion}</p>
-              </div>
-              <textarea
-                placeholder="Your answer..."
-                className="field-input min-h-[80px] resize-none"
-                rows={3}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    handleAnswerQuestion(e.currentTarget.value);
-                    e.currentTarget.value = "";
-                  }
-                }}
-                aria-label="Answer the follow-up question"
-              />
-              <button
-                onClick={() => {
-                  const ta = document.querySelector('textarea[placeholder="Your answer..."]') as HTMLTextAreaElement;
-                  if (ta) handleAnswerQuestion(ta.value);
-                }}
-                disabled={isLoading}
-                className="w-full min-h-12 rounded-xl bg-[#15803D] px-5 py-3 font-bold text-white transition hover:bg-green-800 disabled:opacity-60"
-              >
-                {isLoading ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : "Submit Answer"}
-              </button>
-            </div>
-          )}
-
-          {/* Step: Emergency Decision */}
-          {step === "emergency" && (
-            <div className="space-y-4 border-2 border-red-300 rounded-2xl bg-red-50 p-4">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-600">
-                  <AlertCircle className="h-6 w-6" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-extrabold text-red-900">Urgent Signs Detected</h3>
-                  <p className="mt-1 text-sm text-red-700">Based on your responses, this may require immediate emergency care.</p>
-                </div>
-              </div>
-              <div className="rounded-xl bg-red-100 p-3">
-                <p className="font-bold text-red-900">Call Emergency Services Now:</p>
-                <div className="mt-2 flex gap-4 text-lg font-extrabold text-red-800">
-                  <span>112</span>
-                  <span>108</span>
-                </div>
-              </div>
-              {(() => {
-                const clinic = clinics.find((item) => item.wait_status === "low" && item.is_emergency_capable)
-                  ?? clinics.find((item) => item.is_emergency_capable)
-                  ?? getEmergencyClinic();
-                if (clinic) {
-                  return (
-                    <div className="rounded-xl bg-white p-4 border border-red-200">
-                      <p className="font-semibold text-slate-900">Nearest Low-Wait Emergency-Capable Clinic:</p>
-                      <div className="mt-2 space-y-1 text-sm text-slate-700">
-                        <div className="flex items-center gap-2"><MapPin className="h-4 w-4 text-red-600" />{clinic.address}</div>
-                        <div className="flex items-center gap-2"><Phone className="h-4 w-4 text-red-600" />{clinic.phone}</div>
-                        <div className="flex items-center gap-2"><Clock className="h-4 w-4 text-emerald-600" />Wait status: <span className="font-medium capitalize">{clinic.wait_status}</span></div>
-                      </div>
-                    </div>
-                  );
-                }
-                return null;
-              })()}
-              <button
-                onClick={handleReset}
-                className="w-full min-h-12 rounded-xl border border-red-300 bg-white px-5 py-3 font-bold text-red-700 transition hover:bg-red-50"
-              >
-                Start Over
-              </button>
-            </div>
-          )}
-
-          {/* Step: Clinic Picker (Routine) */}
-          {step === "clinicPicker" && (
-            <div className="space-y-4">
-              <h3 className="text-lg font-bold text-slate-900">Step 2: Choose a Clinic</h3>
-              <p className="text-sm text-slate-600">No urgent signs detected. Pick a clinic to see available slots.</p>
-              {clinics.length === 0 ? (
-                <p className="text-slate-500 text-center py-8">Loading clinics...</p>
-              ) : (
-                <div className="space-y-2">
-                  {clinics.map((clinic) => (
-                    <button
-                      key={clinic.id}
-                      onClick={() => handleClinicSelect(clinic)}
-                      className="w-full text-left rounded-xl border border-slate-200 bg-white p-4 transition hover:border-emerald-300 hover:bg-emerald-50"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <p className="font-semibold text-slate-900">{clinic.name}</p>
-                          <p className="text-sm text-slate-600 mt-0.5">{clinic.address}</p>
-                          <div className="mt-2 flex items-center gap-3 text-xs text-slate-500">
-                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${getWaitStatusColor(clinic.wait_status)}`}>
-                              <Clock className="h-3 w-3" /> {clinic.wait_status} wait
-                            </span>
-                            {clinic.is_emergency_capable && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-700">
-                                Emergency Capable
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <ChevronRight className="h-5 w-5 text-slate-400 mt-1" />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-              <button
-                onClick={() => setStep("symptoms")}
-                className="w-full min-h-12 rounded-xl border border-slate-200 bg-white px-5 py-3 font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                Back to Symptoms
-              </button>
-            </div>
-          )}
-
-          {/* Step: Slot Picker */}
-          {step === "slotPicker" && booking.selectedClinic && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-bold text-slate-900">Step 3: Pick a Time Slot</h3>
-                <button
-                  onClick={() => setStep("clinicPicker")}
-                  className="text-sm text-emerald-700 font-semibold hover:underline"
-                >
-                  Change Clinic
-                </button>
-              </div>
-              <p className="text-sm text-slate-600">Available slots at {booking.selectedClinic.name}:</p>
-              {slots.length === 0 ? (
-                <div className="rounded-xl bg-slate-50 p-8 text-center text-slate-500">
-                  No open slots available for today.
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-64 overflow-y-auto">
-                  {slots.map((slot) => (
-                    <button
-                      key={slot.id}
-                      onClick={() => handleSlotSelect(slot)}
-                      className="w-full text-left rounded-xl border border-slate-200 bg-white p-4 transition hover:border-emerald-300 hover:bg-emerald-50"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <p className="font-semibold text-slate-900">{slot.doctor_name} — {slot.doctor_specialty}</p>
-                          <p className="text-sm text-slate-600 mt-0.5">{formatTime(slot.slot_time)}</p>
-                        </div>
-                        <ChevronRight className="h-5 w-5 text-slate-400" />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-              <button
-                onClick={() => setStep("clinicPicker")}
-                className="w-full min-h-12 rounded-xl border border-slate-200 bg-white px-5 py-3 font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                Back to Clinics
-              </button>
-            </div>
-          )}
-
-          {/* Step: Confirm Booking */}
-          {step === "confirmBooking" && booking.selectedSlot && booking.selectedClinic && (
-            <div className="space-y-4">
-              <h3 className="text-lg font-bold text-slate-900">Step 4: Confirm Booking</h3>
-              <div className="rounded-xl bg-emerald-50 border border-emerald-100 p-4">
-                <p className="font-semibold text-slate-900">{booking.selectedClinic.name}</p>
-                <p className="text-sm text-slate-600 mt-1">{booking.selectedSlot.doctor_name} — {booking.selectedSlot.doctor_specialty}</p>
-                <p className="text-sm text-slate-600 mt-1">{formatTime(booking.selectedSlot.slot_time)}</p>
-              </div>
-              <div className="field-label">
-                <label htmlFor="patientName" className="text-sm font-semibold text-slate-700">Your Name</label>
-                <input
-                  id="patientName"
-                  type="text"
-                  value={booking.patientName}
-                  onChange={(e) => setBooking((prev) => ({ ...prev, patientName: e.target.value }))}
-                  placeholder="Enter your name"
-                  className="field-input"
-                  autoComplete="name"
-                />
-              </div>
-              {error && (
-                <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-sm text-red-700" role="alert">
-                  {error}
-                </div>
-              )}
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setStep("slotPicker")}
-                  className="flex-1 min-h-12 rounded-xl border border-slate-200 bg-white px-5 py-3 font-semibold text-slate-700 transition hover:bg-slate-50"
-                >
-                  Back
-                </button>
-                <button
-                  onClick={handleConfirmBooking}
-                  disabled={isLoading || !booking.patientName.trim()}
-                  className="flex-1 min-h-12 rounded-xl bg-[#15803D] px-5 py-3 font-bold text-white transition hover:bg-green-800 disabled:opacity-60"
-                >
-                  {isLoading ? <Loader2 className="h-5 w-5 animate-spin mx-auto" /> : "Confirm & Book"}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Step: Booked Confirmation */}
-          {step === "booked" && (
-            <div className="space-y-4 text-center py-4">
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
-                <CheckCircle className="h-8 w-8" />
-              </div>
-              <h3 className="text-xl font-extrabold text-slate-900">Auto-Booked</h3>
-              <p className="text-slate-600">Zero desk wait. The clinic clerk will call your name.</p>
-              <div className="rounded-xl bg-emerald-50 border border-emerald-100 p-4 text-left">
-                <p className="font-semibold text-slate-900">{booking.selectedClinic?.name}</p>
-                <p className="text-sm text-slate-600 mt-1">{booking.selectedSlot?.doctor_name} — {booking.selectedSlot?.doctor_specialty}</p>
-                <p className="text-sm text-slate-600 mt-1">{booking.selectedSlot ? formatTime(booking.selectedSlot.slot_time) : ""}</p>
-                <p className="text-sm text-slate-600 mt-1">Patient: {booking.patientName}</p>
-              </div>
-              <button
-                onClick={handleReset}
-                className="w-full min-h-12 rounded-xl bg-[#15803D] px-5 py-3 font-bold text-white transition hover:bg-green-800"
-              >
-                Done
-              </button>
-            </div>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+            aria-label="Start new conversation"
+          >
+            <RotateCcw className="h-4 w-4" />
+          </button>
+          {!inline && (
+            <button
+              type="button"
+              onClick={() => setIsOpen(false)}
+              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+              aria-label="Close"
+            >
+              <X className="h-5 w-5" />
+            </button>
           )}
         </div>
       </div>
+
+      {/* Latency & Safety Telemetry Pill */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-4 py-1.5 text-[11px] font-semibold">
+        <div className="flex items-center gap-2 text-slate-600">
+          <Activity className="h-3.5 w-3.5 text-emerald-700" />
+          <span>
+            STT {telemetry.sttMs}ms · Bedrock {telemetry.llmMs}ms · Polly{" "}
+            {telemetry.ttsMs}ms
+          </span>
+        </div>
+        <span
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-bold ${
+            safetyStatus.status === "emergency"
+              ? "bg-red-100 text-red-800"
+              : "bg-emerald-100 text-emerald-800"
+          }`}
+        >
+          {safetyStatus.status === "emergency" ? (
+            <>
+              <ShieldAlert className="h-3 w-3" />
+              Red-Flag: ESCALATED
+            </>
+          ) : (
+            <>
+              <ShieldCheck className="h-3 w-3" />
+              Red-Flag Check: Clear
+            </>
+          )}
+        </span>
+      </div>
+
+      {/* Medical Disclaimer */}
+      <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5">
+        <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>
+            Aanya does not diagnose. For emergencies, call 112, 108, 08448025624, or 09350538741.
+          </span>
+        </div>
+      </div>
+
+      {/* Emergency Escalation Banner */}
+      {emergencyContacts && (
+        <div
+          role="alert"
+          className="border-b-2 border-red-300 bg-red-50 px-4 py-3 text-red-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <PhoneCall className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
+            <div className="text-sm">
+              <p className="font-extrabold">
+                Emergency Escalated — Call Immediately:
+              </p>
+              <p className="mt-1 font-bold">
+                National: {emergencyContacts.nationalEmergency} · Emergency:{" "}
+                {emergencyContacts.emergencyHelpline} · Ambulance:{" "}
+                {emergencyContacts.ambulanceDispatch}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmed Booking Banner */}
+      {latestBooking && (
+        <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-950">
+          <div className="flex items-center gap-2 font-bold">
+            <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+            <span>
+              Booked ({latestBooking.bookingId}): {latestBooking.doctorName} ·{" "}
+              {latestBooking.displayTime}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Messages */}
+      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            className={`flex ${
+              msg.role === "user" ? "justify-end" : "justify-start"
+            }`}
+          >
+            <div
+              className={`max-w-[85%] rounded-2xl px-4 py-3 text-base leading-relaxed ${
+                msg.role === "user"
+                  ? "bg-[#15803D] text-white"
+                  : msg.escalated
+                  ? "border border-red-300 bg-red-50 text-red-950"
+                  : "border border-slate-200 bg-slate-50 text-slate-900"
+              }`}
+            >
+              {msg.text}
+            </div>
+          </div>
+        ))}
+        {partialTranscript && (
+          <div className="flex justify-end">
+            <div className="max-w-[85%] rounded-2xl border border-dashed border-emerald-400 bg-emerald-50/70 px-4 py-2 text-sm italic text-emerald-900">
+              Listening: {partialTranscript}
+            </div>
+          </div>
+        )}
+        {isLoading && (
+          <div className="flex items-center gap-2 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-[#15803D]" />
+            <span>Aanya is checking...</span>
+          </div>
+        )}
+        {error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800"
+          >
+            {error}
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* 3 One-Click Ramesh Demo Chips */}
+      <div className="border-t border-slate-100 bg-slate-50 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 mr-1">
+            <Sparkles className="h-3 w-3 text-[#15803D]" />
+            Quick Demo:
+          </span>
+          {DEMO_SCENARIOS.map((demo) => (
+            <button
+              key={demo.id}
+              type="button"
+              disabled={isLoading}
+              onClick={() => void submitMessage(demo.message, demo.language)}
+              className={`rounded-full px-2.5 py-1 text-xs font-semibold transition ${
+                demo.id === "emergency"
+                  ? "border border-red-200 bg-red-50 text-red-800 hover:bg-red-100"
+                  : "border border-emerald-200 bg-white text-emerald-900 hover:bg-emerald-50"
+              }`}
+            >
+              {demo.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Input Controls */}
+      <form
+        onSubmit={handleFormSubmit}
+        className="border-t border-slate-200 bg-white p-3"
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleMicToggle}
+            disabled={isLoading}
+            className={`inline-flex min-h-12 shrink-0 items-center gap-1.5 rounded-xl px-4 font-bold transition ${
+              isListening
+                ? "bg-red-600 text-white animate-pulse"
+                : isSpeaking
+                ? "border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                : "border border-emerald-200 bg-emerald-50 text-[#15803D] hover:bg-emerald-100"
+            }`}
+            aria-label={isListening ? "Stop microphone" : "Speak into microphone"}
+          >
+            {isListening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            <span>
+              {isListening ? "Stop" : isSpeaking ? "Barge-in" : "Speak"}
+            </span>
+          </button>
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Type in English or Hindi..."
+            className="field-input flex-1"
+            disabled={isLoading}
+          />
+          <button
+            type="submit"
+            disabled={isLoading || !input.trim()}
+            className="primary-button px-4"
+            aria-label="Send message"
+          >
+            <Send className="h-5 w-5" />
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+
+  if (inline) return cardContent;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 backdrop-blur-sm md:items-center">
+      {cardContent}
     </div>
   );
 }
