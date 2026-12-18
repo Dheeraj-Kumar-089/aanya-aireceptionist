@@ -1,8 +1,10 @@
 import {
   CreateTableCommand,
   DescribeTableCommand,
+  UpdateTimeToLiveCommand,
   waitUntilTableExists,
 } from "@aws-sdk/client-dynamodb";
+import { config } from "../config/config.js";
 import { createDynamoClients } from "../config/db.js";
 import { getTableDefinitions } from "./tableSchemas.js";
 
@@ -26,12 +28,31 @@ async function ensureTable(rawClient, definition) {
   console.log(`[db:init] Created table: ${TableName}`);
 }
 
+async function ensureCallLogsTtl(rawClient) {
+  try {
+    await rawClient.send(
+      new UpdateTimeToLiveCommand({
+        TableName: config.tables.callLogs,
+        TimeToLiveSpecification: {
+          Enabled: true,
+          AttributeName: "ttl",
+        },
+      })
+    );
+    console.log(`[db:init] Enabled TTL on ${config.tables.callLogs} (attr: ttl)`);
+  } catch (err) {
+    // DynamoDB Local or already-enabled TTL may ignore/reject idempotently
+    console.log(`[db:init] TTL check skipped/already active: ${err.name || err.message}`);
+  }
+}
+
 export async function initTables() {
   const { rawClient } = createDynamoClients();
   try {
     for (const def of getTableDefinitions()) {
       await ensureTable(rawClient, def);
     }
+    await ensureCallLogsTtl(rawClient);
   } finally {
     rawClient.destroy();
   }
