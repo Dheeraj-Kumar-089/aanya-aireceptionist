@@ -4,6 +4,26 @@ import type { ChatApiResponse, VoiceLanguage } from "@/types";
 
 export type VoicePipelineMode = "aws-ws" | "wav-http" | "browser-speech";
 
+type VadWorkletMessage =
+  | {
+      type: "speech_start";
+      reason: "speech" | "barge_in";
+      rms: number;
+      noiseFloor: number;
+    }
+  | {
+      type: "speech_end";
+      durationMs: number;
+      silenceMs: number;
+      rms: number;
+    }
+  | {
+      type: "vad_level";
+      rms: number;
+      noiseFloor: number;
+      speaking: boolean;
+    };
+
 interface UseAanyaVoiceOptions {
   sessionId: string | null;
   language: VoiceLanguage;
@@ -13,6 +33,9 @@ interface UseAanyaVoiceOptions {
   ) => void;
   onTranscriptFallback: (transcript: string) => void;
   onError: (message: string) => void;
+  enableVad?: boolean;
+  autoRestartOnBargeIn?: boolean;
+  silenceMs?: number;
 }
 
 function encodePcm16ToWav(pcmChunks: ArrayBuffer[], sampleRate = 16000): Blob {
@@ -56,15 +79,20 @@ export function useAanyaVoice({
   onVoiceTurnResult,
   onTranscriptFallback,
   onError,
+  enableVad = true,
+  autoRestartOnBargeIn = true,
+  silenceMs = 1000,
 }: UseAanyaVoiceOptions) {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isUserSpeaking, setIsUserSpeaking] = useState(false);
   const [partialTranscript, setPartialTranscript] = useState("");
   const [voiceMode, setVoiceMode] = useState<VoicePipelineMode>("aws-ws");
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const watchdogRef = useRef<number | null>(null);
+  const utteranceGenRef = useRef(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -73,7 +101,39 @@ export function useAanyaVoice({
   const pcmChunksRef = useRef<ArrayBuffer[]>([]);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
 
+  // Monitor-only AudioWorklet refs for hands-free barge-in during playback
+  const bargeInCtxRef = useRef<AudioContext | null>(null);
+  const bargeInStreamRef = useRef<MediaStream | null>(null);
+  const bargeInNodeRef = useRef<AudioWorkletNode | null>(null);
+  const bargeInGenRef = useRef(0);
+
+  // Refs prevent stale closures inside AudioWorklet / audio event callbacks
+  const isListeningRef = useRef(false);
+  const isSpeakingRef = useRef(false);
+  const voiceModeRef = useRef<VoicePipelineMode>("aws-ws");
+  const startListeningRef = useRef<() => Promise<void>>(async () => {});
+  const stopListeningRef = useRef<() => Promise<void>>(async () => {});
+
+  const stopBargeInMonitor = useCallback(() => {
+    bargeInGenRef.current += 1;
+    if (bargeInNodeRef.current) {
+      bargeInNodeRef.current.port.onmessage = null;
+      bargeInNodeRef.current.disconnect();
+      bargeInNodeRef.current = null;
+    }
+    if (bargeInCtxRef.current) {
+      void bargeInCtxRef.current.close().catch(() => {});
+      bargeInCtxRef.current = null;
+    }
+    if (bargeInStreamRef.current) {
+      bargeInStreamRef.current.getTracks().forEach((t) => t.stop());
+      bargeInStreamRef.current = null;
+    }
+  }, []);
+
   const stopSpeaking = useCallback(() => {
+    utteranceGenRef.current += 1;
+    stopBargeInMonitor();
     if (watchdogRef.current !== null) {
       window.clearTimeout(watchdogRef.current);
       watchdogRef.current = null;
@@ -90,8 +150,94 @@ export function useAanyaVoice({
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    isSpeakingRef.current = false;
     setIsSpeaking(false);
-  }, []);
+  }, [stopBargeInMonitor]);
+
+  const startBargeInMonitor = useCallback(async () => {
+    if (
+      !enableVad ||
+      isListeningRef.current ||
+      !isSpeakingRef.current ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof AudioContext === "undefined"
+    ) {
+      return;
+    }
+
+    stopBargeInMonitor();
+    const myGen = bargeInGenRef.current;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      if (
+        myGen !== bargeInGenRef.current ||
+        !isSpeakingRef.current ||
+        isListeningRef.current
+      ) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      const ctx = new AudioContext();
+      if (ctx.state === "suspended") {
+        await ctx.resume().catch(() => {});
+      }
+      await ctx.audioWorklet.addModule("/pcm-worklet.js");
+
+      if (
+        myGen !== bargeInGenRef.current ||
+        !isSpeakingRef.current ||
+        isListeningRef.current
+      ) {
+        stream.getTracks().forEach((t) => t.stop());
+        void ctx.close().catch(() => {});
+        return;
+      }
+
+      const source = ctx.createMediaStreamSource(stream);
+      const workletNode = new AudioWorkletNode(ctx, "pcm-16k-processor");
+      workletNode.port.postMessage({
+        type: "vad_config",
+        enabled: true,
+        emitPcm: false,
+        assistantSpeaking: true,
+        silenceMs,
+      });
+
+      workletNode.port.onmessage = (
+        event: MessageEvent<ArrayBuffer | VadWorkletMessage>
+      ) => {
+        const data = event.data;
+        if (!data || typeof data !== "object" || data instanceof ArrayBuffer) {
+          return;
+        }
+        if (data.type === "speech_start" && data.reason === "barge_in") {
+          stopSpeaking();
+          if (autoRestartOnBargeIn && !isListeningRef.current) {
+            void startListeningRef.current();
+          }
+        }
+      };
+
+      source.connect(workletNode);
+      workletNode.connect(ctx.destination);
+
+      bargeInStreamRef.current = stream;
+      bargeInCtxRef.current = ctx;
+      bargeInNodeRef.current = workletNode;
+    } catch {
+      // Silently skip barge-in monitor if mic access isn't available
+    }
+  }, [autoRestartOnBargeIn, enableVad, silenceMs, stopBargeInMonitor, stopSpeaking]);
 
   const speakWithBrowserFallback = useCallback(
     (text: string, lang?: string) => {
@@ -101,20 +247,40 @@ export function useAanyaVoice({
         !("speechSynthesis" in window) ||
         !text.trim()
       ) {
+        stopBargeInMonitor();
+        isSpeakingRef.current = false;
         setIsSpeaking(false);
         return;
       }
       window.speechSynthesis.cancel();
+      const myUtteranceGen = utteranceGenRef.current + 1;
+      utteranceGenRef.current = myUtteranceGen;
+
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang =
         lang === "hi-IN" || (language === "hi-IN" && !lang) ? "hi-IN" : "en-IN";
       utterance.rate = 0.96;
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => setIsSpeaking(false);
-      utterance.onerror = () => setIsSpeaking(false);
+      utterance.onstart = () => {
+        if (utteranceGenRef.current !== myUtteranceGen) return;
+        isSpeakingRef.current = true;
+        setIsSpeaking(true);
+        void startBargeInMonitor();
+      };
+      utterance.onend = () => {
+        if (utteranceGenRef.current !== myUtteranceGen) return;
+        stopBargeInMonitor();
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+      };
+      utterance.onerror = () => {
+        if (utteranceGenRef.current !== myUtteranceGen) return;
+        stopBargeInMonitor();
+        isSpeakingRef.current = false;
+        setIsSpeaking(false);
+      };
       window.speechSynthesis.speak(utterance);
     },
-    [language, voiceOutputEnabled]
+    [language, startBargeInMonitor, stopBargeInMonitor, voiceOutputEnabled]
   );
 
   const playReplyAudio = useCallback(
@@ -142,29 +308,35 @@ export function useAanyaVoice({
 
         let started = false;
         watchdogRef.current = window.setTimeout(() => {
-          if (!started) {
+          if (!started && audioElRef.current === audio) {
             stopSpeaking();
             speakWithBrowserFallback(fallbackText, lang);
           }
         }, 1500);
 
         audio.onplay = () => {
+          if (audioElRef.current !== audio) return;
           started = true;
           if (watchdogRef.current !== null) {
             window.clearTimeout(watchdogRef.current);
             watchdogRef.current = null;
           }
+          isSpeakingRef.current = true;
           setIsSpeaking(true);
+          void startBargeInMonitor();
         };
         audio.onended = () => {
+          if (audioElRef.current !== audio) return;
           stopSpeaking();
         };
         audio.onerror = () => {
+          if (audioElRef.current !== audio) return;
           stopSpeaking();
           speakWithBrowserFallback(fallbackText, lang);
         };
 
         void audio.play().catch(() => {
+          if (audioElRef.current !== audio) return;
           stopSpeaking();
           speakWithBrowserFallback(fallbackText, lang);
         });
@@ -172,11 +344,13 @@ export function useAanyaVoice({
         speakWithBrowserFallback(fallbackText, lang);
       }
     },
-    [speakWithBrowserFallback, stopSpeaking, voiceOutputEnabled]
+    [speakWithBrowserFallback, startBargeInMonitor, stopSpeaking, voiceOutputEnabled]
   );
 
   const cleanupCapture = useCallback(() => {
+    setIsUserSpeaking(false);
     if (workletNodeRef.current) {
+      workletNodeRef.current.port.onmessage = null;
       workletNodeRef.current.disconnect();
       workletNodeRef.current = null;
     }
@@ -211,6 +385,7 @@ export function useAanyaVoice({
     const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
+      isListeningRef.current = false;
       setIsListening(false);
       onError(
         "Live AWS voice transcription is offline and browser voice input is unsupported here. Please type or use the 1-click demo buttons below."
@@ -218,6 +393,7 @@ export function useAanyaVoice({
       return;
     }
 
+    voiceModeRef.current = "browser-speech";
     setVoiceMode("browser-speech");
     const recognition = new SpeechRecognition();
     recognition.lang = language === "hi-IN" ? "hi-IN" : "en-IN";
@@ -226,6 +402,7 @@ export function useAanyaVoice({
     recognitionRef.current = recognition;
 
     let finalTranscript = "";
+    isListeningRef.current = true;
     setIsListening(true);
 
     recognition.onresult = (event) => {
@@ -243,6 +420,7 @@ export function useAanyaVoice({
     };
 
     recognition.onerror = () => {
+      isListeningRef.current = false;
       setIsListening(false);
       setPartialTranscript("");
       recognitionRef.current = null;
@@ -250,6 +428,7 @@ export function useAanyaVoice({
     };
 
     recognition.onend = () => {
+      isListeningRef.current = false;
       setIsListening(false);
       recognitionRef.current = null;
       const cleaned = finalTranscript.trim();
@@ -263,6 +442,7 @@ export function useAanyaVoice({
   }, [language, onError, onTranscriptFallback]);
 
   const stopListening = useCallback(async () => {
+    isListeningRef.current = false;
     setIsListening(false);
 
     if (recognitionRef.current) {
@@ -280,7 +460,7 @@ export function useAanyaVoice({
     }
 
     // WAV HTTP fallback if WS never opened but PCM chunks exist
-    if (pcmChunksRef.current.length > 0 && voiceMode === "wav-http") {
+    if (pcmChunksRef.current.length > 0 && voiceModeRef.current === "wav-http") {
       try {
         const wavBlob = encodePcm16ToWav(pcmChunksRef.current, 16000);
         pcmChunksRef.current = [];
@@ -305,12 +485,12 @@ export function useAanyaVoice({
     playReplyAudio,
     sessionId,
     startBrowserSpeechFallback,
-    voiceMode,
   ]);
 
   const startListening = useCallback(async () => {
     stopSpeaking();
     setPartialTranscript("");
+    setIsUserSpeaking(false);
     pcmChunksRef.current = [];
 
     if (
@@ -334,12 +514,23 @@ export function useAanyaVoice({
       mediaStreamRef.current = stream;
 
       const ctx = new AudioContext();
+      if (ctx.state === "suspended") {
+        await ctx.resume().catch(() => {});
+      }
       audioCtxRef.current = ctx;
       await ctx.audioWorklet.addModule("/pcm-worklet.js");
 
       const source = ctx.createMediaStreamSource(stream);
       const workletNode = new AudioWorkletNode(ctx, "pcm-16k-processor");
       workletNodeRef.current = workletNode;
+
+      workletNode.port.postMessage({
+        type: "vad_config",
+        enabled: enableVad,
+        emitPcm: true,
+        assistantSpeaking: false,
+        silenceMs,
+      });
 
       source.connect(workletNode);
       workletNode.connect(ctx.destination);
@@ -351,17 +542,37 @@ export function useAanyaVoice({
       const ws = new WebSocket(wsUrl(`/ws/voice?${params.toString()}`));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
+      voiceModeRef.current = "aws-ws";
       setVoiceMode("aws-ws");
+      isListeningRef.current = true;
       setIsListening(true);
 
       ws.onopen = () => {
         ws.send(JSON.stringify({ type: "start", sessionId, language }));
       };
 
-      workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
-        pcmChunksRef.current.push(event.data);
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(event.data);
+      workletNode.port.onmessage = (
+        event: MessageEvent<ArrayBuffer | VadWorkletMessage>
+      ) => {
+        const data = event.data;
+
+        if (data instanceof ArrayBuffer) {
+          pcmChunksRef.current.push(data);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(data);
+          }
+          return;
+        }
+
+        if (!data || typeof data !== "object") return;
+
+        if (data.type === "speech_start") {
+          setIsUserSpeaking(true);
+        } else if (data.type === "speech_end") {
+          setIsUserSpeaking(false);
+          if (enableVad && isListeningRef.current) {
+            void stopListeningRef.current();
+          }
         }
       };
 
@@ -375,6 +586,7 @@ export function useAanyaVoice({
               playReplyAudio(msg.audioBase64, "", msg.language);
             }
           } else if (msg.type === "interrupt_emergency") {
+            isListeningRef.current = false;
             setIsListening(false);
             setPartialTranscript("");
             cleanupCapture();
@@ -382,6 +594,7 @@ export function useAanyaVoice({
             playReplyAudio(msg.audioBase64, msg.reply, msg.language);
             onVoiceTurnResult({ ...msg, isInterrupt: true });
           } else if (msg.type === "response") {
+            isListeningRef.current = false;
             setIsListening(false);
             setPartialTranscript("");
             cleanupCapture();
@@ -389,6 +602,8 @@ export function useAanyaVoice({
             playReplyAudio(msg.audioBase64, msg.reply, msg.language);
             onVoiceTurnResult(msg);
           } else if (msg.type === "stt_unavailable") {
+            isListeningRef.current = false;
+            setIsListening(false);
             cleanupCapture();
             ws.close();
             startBrowserSpeechFallback();
@@ -399,6 +614,7 @@ export function useAanyaVoice({
       };
 
       ws.onerror = () => {
+        voiceModeRef.current = "wav-http";
         setVoiceMode("wav-http");
       };
     } catch {
@@ -407,13 +623,23 @@ export function useAanyaVoice({
     }
   }, [
     cleanupCapture,
+    enableVad,
     language,
     onVoiceTurnResult,
     playReplyAudio,
     sessionId,
+    silenceMs,
     startBrowserSpeechFallback,
     stopSpeaking,
   ]);
+
+  useEffect(() => {
+    startListeningRef.current = startListening;
+  }, [startListening]);
+
+  useEffect(() => {
+    stopListeningRef.current = stopListening;
+  }, [stopListening]);
 
   useEffect(() => {
     return () => {
@@ -426,6 +652,7 @@ export function useAanyaVoice({
   return {
     isListening,
     isSpeaking,
+    isUserSpeaking,
     partialTranscript,
     voiceMode,
     startListening,
