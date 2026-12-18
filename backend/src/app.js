@@ -4,10 +4,11 @@ import { config } from "./config/config.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 import chatRouter from "./routes/chat.routes.js";
 import clinicRouter from "./routes/clinic.routes.js";
+import voiceRouter from "./routes/voice.routes.js";
 
 const app = express();
 
-app.use(express.json());
+app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(
   cors({
@@ -32,6 +33,7 @@ app.get("/health", (_req, res) => {
 });
 
 app.use("/api/chat", chatRouter);
+app.use("/api", voiceRouter);
 app.use("/api", clinicRouter);
 
 app.use(errorHandler);

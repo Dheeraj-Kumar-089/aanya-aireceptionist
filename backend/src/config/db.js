@@ -1,6 +1,8 @@
 import { DynamoDBClient, ListTablesCommand } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
+import { PollyClient } from "@aws-sdk/client-polly";
+import { TranscribeStreamingClient } from "@aws-sdk/client-transcribe-streaming";
 import { config } from "./config.js";
 
 export function createDynamoClients() {
@@ -38,6 +40,20 @@ export function createBedrockClient() {
   return new BedrockRuntimeClient({
     region: config.AWS_REGION,
     maxAttempts: 3,
+  });
+}
+
+export function createPollyClient() {
+  return new PollyClient({
+    region: config.AWS_REGION,
+    maxAttempts: 2,
+  });
+}
+
+export function createTranscribeClient() {
+  return new TranscribeStreamingClient({
+    region: config.AWS_REGION,
+    maxAttempts: 2,
   });
 }
 

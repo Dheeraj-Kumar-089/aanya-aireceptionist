@@ -1,7 +1,5 @@
-import { clinicDao } from "../dao/clinic.dao.js";
-import { createClinicService } from "../services/clinicService.js";
-
-const clinicService = createClinicService(clinicDao);
+import { clinicService } from "../services/clinicRuntime.js";
+import { eventBus } from "../services/eventBus.js";
 
 export async function getDoctors(_req, res, next) {
   try {
@@ -77,6 +75,63 @@ export async function getDashboard(_req, res, next) {
   try {
     const dashboard = await clinicService.getDashboardData();
     return res.status(200).json({ success: true, ...dashboard });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function handleCallDisconnect(req, res, next) {
+  try {
+    const { callId } = req.params;
+    const { reason } = req.body || {};
+    const result = await clinicService.markCallDisconnected({ callId, reason });
+    return res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function handleCallbackResolved(req, res, next) {
+  try {
+    const { callId } = req.params;
+    const result = await clinicService.acknowledgeCallback(callId);
+    if (!result.success) return res.status(404).json(result);
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function streamEvents(req, res, next) {
+  try {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const snapshot = await clinicService.getDashboardData();
+    res.write(
+      `event: snapshot\ndata: ${JSON.stringify({
+        type: "snapshot",
+        timestamp: new Date().toISOString(),
+        payload: snapshot,
+      })}\n\n`
+    );
+
+    const unsubscribe = eventBus.subscribe((evt) => {
+      res.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+    });
+
+    const heartbeat = setInterval(() => {
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 20000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      res.end();
+    });
   } catch (err) {
     return next(err);
   }

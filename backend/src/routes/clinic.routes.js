@@ -8,6 +8,9 @@ import {
   getDoctors,
   getEscalations,
   getSlots,
+  handleCallbackResolved,
+  handleCallDisconnect,
+  streamEvents,
 } from "../controllers/clinic.controller.js";
 import { validateCreateBooking } from "../validator/clinic.validator.js";
 
@@ -21,5 +24,8 @@ router.get("/escalations", getEscalations);
 router.get("/call-logs", getCallLogs);
 router.get("/advisories", getAdvisories);
 router.get("/dashboard", getDashboard);
+router.get("/events", streamEvents);
+router.post("/calls/:callId/disconnect", handleCallDisconnect);
+router.post("/calls/:callId/callback-resolved", handleCallbackResolved);
 
 export default router;
