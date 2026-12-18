@@ -1,0 +1,74 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 250 250 249;
+    --foreground: 30 41 59;
+    --card: 255 255 255;
+    --card-foreground: 30 41 59;
+    --popover: 255 255 255;
+    --popover-foreground: 30 41 59;
+    --primary: 21 128 61;
+    --primary-foreground: 255 255 255;
+    --secondary: 240 253 250;
+    --secondary-foreground: 15 118 110;
+    --muted: 243 246 241;
+    --muted-foreground: 71 85 65;
+    --accent: 220 252 231;
+    --accent-foreground: 21 128 61;
+    --destructive: 220 38 38;
+    --destructive-foreground: 254 242 242;
+    --border: 229 231 229;
+    --input: 209 213 219;
+    --ring: 21 128 61;
+    --radius: 1rem;
+  }
+  * { @apply border-border; }
+  html { min-height: 100%; font-size: 18px; }
+  body { @apply bg-[#FAFAF9] text-slate-900; min-height: 100%; overflow-x: hidden; font-family: "DM Sans", sans-serif; font-size: 18px; line-height: 1.65; }
+  #root { min-height: 100dvh; overflow-x: clip; }
+  button, input, select, textarea { font: inherit; }
+}
+
+@layer components {
+  .field-label { @apply flex flex-col gap-2 text-sm font-semibold text-slate-700; }
+  .field-input { @apply min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base font-normal text-slate-900 outline-none transition placeholder:text-slate-500 focus:border-[#15803D] focus:ring-2 focus:ring-[#15803D]/15; }
+  .primary-button { @apply inline-flex min-h-12 items-center justify-center rounded-xl bg-[#15803D] px-5 py-3 font-bold text-white transition hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-60; }
+  .section-title { @apply text-xl font-extrabold text-slate-900; }
+  .nav-link { @apply rounded-xl px-3 py-2 text-sm font-semibold text-slate-600 transition hover:bg-emerald-50 hover:text-[#15803D]; }
+  .metric-chip { @apply flex flex-col gap-1 rounded-xl bg-emerald-50 p-4; }
+  .metric-chip span { @apply text-xs text-slate-500; }
+  .metric-chip strong { @apply text-lg text-slate-900; }
+}
+
+@layer utilities {
+  .font-noto { font-family: "DM Sans", sans-serif; }
+}
+
+@keyframes guidance-expand {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.guidance-expand { animation: guidance-expand 220ms ease-out both; }
+
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-slide-up { animation: slide-up 300ms ease-out both; }
+.text-xs { font-size: max(0.875rem, 0.875em); line-height: 1.4; }
+
+@media (prefers-reduced-motion: reduce) {
+  .guidance-expand { animation: none; }
+}
+
+@supports not (height: 100dvh) {
+  #root { min-height: 100vh; }
+}
+
+table { border-spacing: 0; }
+button, a, input, select, textarea { touch-action: manipulation; }

@@ -1,3 +1,29 @@
 my_work_audit.md
 .env
 node_modules/
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+
+# Environment variables
+.env
+.env.local
+.env.*
+!.env.example
+!.env.*.example
+
+# Build outputs
+dist/
+build/
+
+# Logs and local DB state
+*.log
+.dynamodb/
+
+
+bolna/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
