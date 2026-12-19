@@ -10,23 +10,33 @@ import {
   VolumeX,
   AlertCircle,
   CheckCircle,
+  CheckCircle2,
   Phone,
   Loader2,
   RotateCcw,
   MessageCircle,
   CalendarClock,
+  Radio,
+  ShieldAlert,
 } from "lucide-react";
 import {
+  fetchPrebuiltClip,
   sendChatMessage,
   type Booking,
   type ClinicSlot,
   type EmergencyContacts,
 } from "@/services/triageService";
 import {
-  listenOnce,
-  speakReply,
-  stopSpeaking,
-} from "@/services/voiceService";
+  useAanyaVoice,
+  type VoicePipelineMode,
+} from "@/hooks/useAanyaVoice";
+import type {
+  ChatApiResponse,
+  ChatToolCallSummary,
+  SafetyCheckStatus,
+  TelemetryMetrics,
+  VoiceLanguage,
+} from "@/types/triage";
 
 interface ChatMessage {
   id: string;
@@ -38,35 +48,94 @@ interface ChatMessage {
   offeredSlots?: ClinicSlot[];
 }
 
+const DEFAULT_EMERGENCY_CONTACTS: EmergencyContacts = {
+  emergencyHelpline: "08448025624",
+  ambulanceDispatch: "09350538741",
+  nationalEmergency: "112",
+  receptionDesk: "011-22811700",
+};
+
+function getInitialGreeting(language: VoiceLanguage): ChatMessage {
+  return {
+    id: "welcome",
+    role: "assistant",
+    text:
+      language === "hi-IN"
+        ? "नमस्ते, मैं आन्‍या बोल रही हूँ, Aanya Winter Care Clinic दिल्ली से। आज आपको क्या परेशानी हो रही है और मैं आपकी क्या मदद कर सकती हूँ?"
+        : "Hello, this is Aanya at Aanya Winter Care Clinic, Delhi. How are you feeling today, and how can I help you?",
+  };
+}
+
+const DEMO_BUTTONS: Array<{
+  id: string;
+  label: string;
+  sublabel: string;
+  language: VoiceLanguage;
+  prompt: string;
+  variant: "en" | "hi" | "emergency";
+}> = [
+  {
+    id: "demo-en",
+    label: "English Booking",
+    sublabel: "Fever & cough • Book slot",
+    language: "en-IN",
+    prompt: "I have fever and cough for two days and want to book a doctor slot today.",
+    variant: "en",
+  },
+  {
+    id: "demo-hi",
+    label: "हिन्दी बुकिंग (Hindi)",
+    sublabel: "बुखार और खांसी • स्लॉट बुक करें",
+    language: "hi-IN",
+    prompt: "मुझे दो दिन से बुखार और खांसी है, आज डॉक्टर का समय बुक करना है।",
+    variant: "hi",
+  },
+  {
+    id: "demo-emergency",
+    label: "Chest Pain Emergency",
+    sublabel: "Red-flag interrupt • Call 112",
+    language: "en-IN",
+    prompt: "I have severe chest pain and trouble breathing",
+    variant: "emergency",
+  },
+];
+
 function extractOfferedSlots(
   reply: string,
-  toolCalls?: Array<{ tool: string; result?: unknown }>
+  toolCalls?: ChatToolCallSummary[]
 ): ClinicSlot[] {
-  const checkCall = toolCalls?.find((t) => t.tool === "check_availability");
+  const checkCall = toolCalls?.find(
+    (t) => t.tool === "check_availability" || t.tool === "findSlots"
+  );
   const result = checkCall?.result as
-    | { availableSlots?: ClinicSlot[] }
+    | { availableSlots?: ClinicSlot[]; slots?: ClinicSlot[] }
     | undefined;
-  const available = result?.availableSlots || [];
+  const available = result?.availableSlots || result?.slots || [];
   if (available.length === 0) return [];
 
   const lowerReply = reply.toLowerCase();
   const mentioned = available.filter((slot) =>
-    lowerReply.includes(slot.displayTime.toLowerCase())
+    lowerReply.includes((slot.displayTime || "").toLowerCase())
   );
   return (mentioned.length > 0 ? mentioned : available).slice(0, 3);
 }
 
-const INITIAL_GREETING: ChatMessage = {
-  id: "welcome",
-  role: "assistant",
-  text: "Hello, this is Anaya at Anaya Winter Care Clinic, Delhi. How are you feeling today, and how can I help you?",
-};
+function getPipelineLabel(mode: VoicePipelineMode): string {
+  switch (mode) {
+    case "aws-ws":
+      return "WS Live";
+    case "wav-http":
+      return "WAV Fallback";
+    case "browser-speech":
+      return "Browser Speech";
+  }
+}
 
-const QUICK_PROMPTS = [
-  "I have fever and cough for two days",
-  "Check doctor slots for today",
-  "I have chest pain and trouble breathing",
-];
+function formatMs(value?: number): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${Math.round(value)} ms`
+    : "— ms";
+}
 
 export function AnayaReceptionistPanel({
   onClose,
@@ -75,36 +144,150 @@ export function AnayaReceptionistPanel({
   onClose?: () => void;
   compact?: boolean;
 }) {
-  const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_GREETING]);
+  const [language, setLanguage] = useState<VoiceLanguage>("en-IN");
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    getInitialGreeting("en-IN"),
+  ]);
   const [inputText, setInputText] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [latestBooking, setLatestBooking] = useState<Booking | null>(null);
   const [emergencyInfo, setEmergencyInfo] = useState<EmergencyContacts | null>(
     null
   );
+  const [telemetry, setTelemetry] = useState<TelemetryMetrics | null>(null);
+  const [safetyCheck, setSafetyCheck] = useState<SafetyCheckStatus>({
+    status: "clear",
+  });
 
-  const stopListeningRef = useRef<(() => void) | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const isLocked = Boolean(emergencyInfo);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isSending]);
+  const applyTurnResponse = useCallback(
+    (
+      res: ChatApiResponse & { transcript?: string; isInterrupt?: boolean },
+      options?: { appendTranscriptAsUser?: boolean }
+    ) => {
+      if (res.sessionId) {
+        setSessionId(res.sessionId);
+      }
 
-  useEffect(() => {
-    return () => {
-      stopListeningRef.current?.();
-      stopSpeaking();
-    };
+      if (res.telemetry) {
+        setTelemetry(res.telemetry);
+      }
+
+      const escalated = Boolean(res.escalated || res.isInterrupt);
+      if (res.safetyCheck) {
+        setSafetyCheck(
+          escalated
+            ? { ...res.safetyCheck, status: "emergency" }
+            : res.safetyCheck
+        );
+      } else if (escalated) {
+        setSafetyCheck({ status: "emergency" });
+      } else {
+        setSafetyCheck({ status: "clear" });
+      }
+
+      if (res.booking) {
+        setLatestBooking(res.booking);
+      }
+
+      if (escalated) {
+        setEmergencyInfo(res.emergencyContacts || DEFAULT_EMERGENCY_CONTACTS);
+      }
+
+      const offeredSlots =
+        res.booking || escalated
+          ? []
+          : extractOfferedSlots(res.reply, res.toolCalls);
+
+      const newMessages: ChatMessage[] = [];
+      if (options?.appendTranscriptAsUser && res.transcript?.trim()) {
+        newMessages.push({
+          id: `u-voice-${Date.now()}`,
+          role: "user",
+          text: res.transcript.trim(),
+        });
+      }
+      if (res.reply) {
+        newMessages.push({
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: res.reply,
+          booking: res.booking,
+          escalated,
+          emergencyContacts: res.emergencyContacts,
+          offeredSlots,
+        });
+      }
+      if (newMessages.length > 0) {
+        setMessages((prev) => [...prev, ...newMessages]);
+      }
+
+      return escalated;
+    },
+    []
+  );
+
+  const handleVoiceTurnResult = useCallback(
+    (data: ChatApiResponse & { transcript?: string; isInterrupt?: boolean }) => {
+      setError(null);
+      setIsSending(false);
+      // Audio playback for WS/WAV responses is already started inside useAanyaVoice
+      applyTurnResponse(data, { appendTranscriptAsUser: true });
+    },
+    [applyTurnResponse]
+  );
+
+  const handleVoiceError = useCallback((message: string) => {
+    setError(message);
+    setIsSending(false);
   }, []);
 
+  const handleTranscriptFallbackRef = useRef<(transcript: string) => void>(
+    () => {}
+  );
+  const handleTranscriptFallback = useCallback((transcript: string) => {
+    handleTranscriptFallbackRef.current(transcript);
+  }, []);
+
+  const {
+    isListening,
+    isSpeaking,
+    isUserSpeaking,
+    isProcessing,
+    partialTranscript,
+    voiceMode,
+    startListening,
+    stopListening,
+    stopSpeaking,
+    playReplyAudio,
+  } = useAanyaVoice({
+    sessionId,
+    language,
+    voiceOutputEnabled: !isMuted,
+    onVoiceTurnResult: handleVoiceTurnResult,
+    onTranscriptFallback: handleTranscriptFallback,
+    onError: handleVoiceError,
+    enableVad: true,
+    autoRestartOnBargeIn: !isLocked && !isMuted,
+    silenceMs: 1000,
+  });
+
+  const isBusy = isSending || isProcessing;
+
   const handleSend = useCallback(
-    async (textToSend?: string) => {
+    async (textToSend?: string, overrideLanguage?: VoiceLanguage) => {
       const clean = (textToSend ?? inputText).trim();
-      if (!clean || isSending) return;
+      if (!clean || isBusy || emergencyInfo) return;
+
+      const effectiveLang = overrideLanguage || language;
+      if (overrideLanguage && overrideLanguage !== language) {
+        setLanguage(overrideLanguage);
+      }
 
       setError(null);
       if (!textToSend) setInputText("");
@@ -118,128 +301,237 @@ export function AnayaReceptionistPanel({
       setIsSending(true);
 
       try {
-        const res = await sendChatMessage({ sessionId, message: clean });
-        setSessionId(res.sessionId);
+        const res = await sendChatMessage({
+          sessionId,
+          message: clean,
+          language: effectiveLang,
+          includeAudio: !isMuted,
+        });
 
-        if (res.booking) {
-          setLatestBooking(res.booking);
-        }
-        if (res.escalated) {
-          setEmergencyInfo(
-            res.emergencyContacts || {
-              emergencyHelpline: "08448025624",
-              ambulanceDispatch: "09350538741",
-              nationalEmergency: "112",
-              receptionDesk: "011-22811700",
+        const escalated = applyTurnResponse(res);
+
+        if (escalated) {
+          stopListening();
+          if (!isMuted) {
+            const replyLang = res.language || effectiveLang;
+            if (res.audioBase64 || res.audioUrl) {
+              playReplyAudio(res.audioBase64 || null, res.reply, replyLang, {
+                audioUrl: res.audioUrl,
+                allowBargeIn: false,
+              });
+            } else {
+              // Play pre-cached emergency 112 clip from backend if chat didn't include audio
+              const clipKey = replyLang.startsWith("hi")
+                ? "emergency_hi"
+                : "emergency_en";
+              try {
+                const clip = await fetchPrebuiltClip(clipKey);
+                playReplyAudio(clip.audioBase64 || null, res.reply, replyLang, {
+                  audioUrl: clip.audioUrl,
+                  allowBargeIn: false,
+                });
+              } catch {
+                playReplyAudio(null, res.reply, replyLang, {
+                  allowBargeIn: false,
+                });
+              }
             }
+          }
+        } else if (!isMuted) {
+          playReplyAudio(
+            res.audioBase64 || null,
+            res.reply,
+            res.language || effectiveLang,
+            { audioUrl: res.audioUrl }
           );
         }
-
-        const offeredSlots = res.booking
-          ? []
-          : extractOfferedSlots(res.reply, res.toolCalls);
-
-        const replyMsg: ChatMessage = {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          text: res.reply,
-          booking: res.booking,
-          escalated: res.escalated,
-          emergencyContacts: res.emergencyContacts,
-          offeredSlots,
-        };
-        setMessages((prev) => [...prev, replyMsg]);
-        speakReply(res.reply, { muted: isMuted });
-      } catch (err: any) {
+      } catch (err: unknown) {
         setError(
-          err?.message ||
-            "Could not reach Anaya backend. Check that your backend server is running."
+          err instanceof Error
+            ? err.message
+            : "Could not reach Aanya backend. Check that your backend server is running."
         );
       } finally {
         setIsSending(false);
       }
     },
-    [inputText, isSending, sessionId, isMuted]
+    [
+      applyTurnResponse,
+      emergencyInfo,
+      inputText,
+      isBusy,
+      isMuted,
+      language,
+      playReplyAudio,
+      sessionId,
+      stopListening,
+    ]
   );
 
+  useEffect(() => {
+    handleTranscriptFallbackRef.current = (spokenText: string) => {
+      if (!spokenText.trim() || emergencyInfo) return;
+      void handleSend(spokenText);
+    };
+  }, [emergencyInfo, handleSend]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isBusy, partialTranscript]);
+
   const handleToggleMic = useCallback(() => {
+    if (isLocked || isBusy) return;
+    setError(null);
     if (isListening) {
-      stopListeningRef.current?.();
-      setIsListening(false);
+      stopListening();
       return;
     }
-
-    setError(null);
     stopSpeaking();
-    setIsListening(true);
+    void startListening();
+  }, [isBusy, isListening, isLocked, startListening, stopListening, stopSpeaking]);
 
-    stopListeningRef.current = listenOnce({
-      onTranscript: (spokenText) => {
-        setIsListening(false);
-        void handleSend(spokenText);
-      },
-      onError: (msg) => {
-        setError(msg);
-        setIsListening(false);
-      },
-      onEnd: () => {
-        setIsListening(false);
-      },
-    });
-  }, [isListening, handleSend]);
+  const handleLanguageChange = useCallback(
+    (nextLang: VoiceLanguage) => {
+      if (nextLang === language) return;
+      setLanguage(nextLang);
+      if (messages.length === 1 && messages[0].id === "welcome" && !sessionId) {
+        setMessages([getInitialGreeting(nextLang)]);
+      }
+    },
+    [language, messages, sessionId]
+  );
 
   const handleReset = useCallback(() => {
-    stopListeningRef.current?.();
+    stopListening();
     stopSpeaking();
-    setIsListening(false);
     setSessionId(null);
-    setMessages([INITIAL_GREETING]);
+    setMessages([getInitialGreeting(language)]);
     setInputText("");
     setError(null);
     setLatestBooking(null);
     setEmergencyInfo(null);
-  }, []);
+    setTelemetry(null);
+    setSafetyCheck({ status: "clear" });
+    setIsSending(false);
+  }, [language, stopListening, stopSpeaking]);
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => {
       if (!prev) stopSpeaking();
       return !prev;
     });
-  }, []);
+  }, [stopSpeaking]);
+
+  const stateBadge = isLocked
+    ? {
+        label: "Emergency — Call 112",
+        className: "border-red-300 bg-red-100 text-red-900",
+        dotClass: "bg-red-600",
+      }
+    : isBusy
+    ? {
+        label: "Thinking...",
+        className: "border-amber-300 bg-amber-50 text-amber-900",
+        dotClass: "bg-amber-500 animate-pulse",
+      }
+    : isSpeaking
+    ? {
+        label: "Speaking",
+        className: "border-emerald-300 bg-emerald-50 text-emerald-900",
+        dotClass: "bg-emerald-600 animate-pulse",
+      }
+    : isListening
+    ? {
+        label: isUserSpeaking ? "Listening (hearing you)" : "Listening...",
+        className: "border-red-200 bg-red-50 text-red-800",
+        dotClass: "bg-red-500 animate-pulse",
+      }
+    : {
+        label: "Ready",
+        className: "border-sky-200 bg-sky-50 text-sky-800",
+        dotClass: "bg-sky-600",
+      };
+
+  const sttMs = telemetry?.sttMs;
+  const agentMs = telemetry?.agentMs ?? telemetry?.llmMs;
+  const pollyMs = telemetry?.pollyMs ?? telemetry?.ttsMs;
+  const redFlagTriggered = safetyCheck.status === "emergency" || isLocked;
 
   return (
     <div
       className={`flex flex-col bg-white overflow-hidden ${
         compact
           ? "h-full"
-          : "rounded-3xl border border-sky-200 shadow-xl shadow-sky-950/5 h-[620px] sm:h-[660px]"
+          : "rounded-3xl border border-sky-200 shadow-xl shadow-sky-950/5 h-[680px] sm:h-[720px]"
       }`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-sky-100 bg-gradient-to-r from-sky-50 to-emerald-50 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-gradient-to-r from-sky-50 to-emerald-50 px-4 py-3">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-700 text-white shadow-sm">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-700 text-white shadow-sm">
             <MessageCircle className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-base font-extrabold text-slate-900">
-              Anaya — Winter Care Receptionist
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-extrabold text-slate-900">
+                Aanya — Winter Care Receptionist
+              </h2>
+              <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                Demo data
+              </span>
+            </div>
             <p className="text-xs text-slate-600">
-              English Voice &amp; Text • {sessionId ? `Call ${sessionId}` : "Ready"}
+              {getPipelineLabel(voiceMode)} •{" "}
+              {sessionId ? `Call ${sessionId}` : "Ready to talk"}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          {/* English / हिन्दी Toggle */}
+          <div
+            role="group"
+            aria-label="Choose voice language"
+            className="inline-flex rounded-xl border border-sky-200 bg-white p-0.5 text-xs font-bold"
+          >
+            <button
+              type="button"
+              onClick={() => handleLanguageChange("en-IN")}
+              disabled={isListening || isBusy}
+              className={`rounded-lg px-2.5 py-1.5 transition ${
+                language === "en-IN"
+                  ? "bg-sky-700 text-white shadow-sm"
+                  : "text-slate-700 hover:bg-sky-50"
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLanguageChange("hi-IN")}
+              disabled={isListening || isBusy}
+              className={`rounded-lg px-2.5 py-1.5 transition ${
+                language === "hi-IN"
+                  ? "bg-orange-600 text-white shadow-sm"
+                  : "text-slate-700 hover:bg-orange-50"
+              }`}
+            >
+              हिन्दी
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={handleToggleMute}
             className="rounded-xl p-2 text-slate-600 hover:bg-white/80 transition"
-            aria-label={isMuted ? "Unmute Anaya voice" : "Mute Anaya voice"}
+            aria-label={isMuted ? "Unmute Aanya voice" : "Mute Aanya voice"}
             title={isMuted ? "Voice Muted" : "Voice On"}
           >
-            {isMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5 text-sky-700" />}
+            {isMuted ? (
+              <VolumeX className="h-5 w-5" />
+            ) : (
+              <Volume2 className="h-5 w-5 text-sky-700" />
+            )}
           </button>
           <button
             type="button"
@@ -263,44 +555,86 @@ export function AnayaReceptionistPanel({
         </div>
       </div>
 
-      {/* Mandatory Medical Disclaimer */}
-      <div className="border-b border-amber-200 bg-amber-50 px-4 py-2">
-        <p className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+      {/* Mandatory Disclaimer + 1-line instruction */}
+      <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 space-y-0.5">
+        <p className="flex items-center gap-2 text-xs font-bold text-amber-950">
           <AlertCircle className="h-4 w-4 shrink-0 text-amber-700" />
-          <span>Anaya does not diagnose. For emergencies, call the emergency number.</span>
+          <span>This is not medical advice. In an emergency call 112.</span>
         </p>
       </div>
 
-      {/* Emergency Escalation Banner */}
+      {/* Live State & Latency Pill */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${stateBadge.className}`}
+        >
+          <span className={`h-2 w-2 rounded-full ${stateBadge.dotClass}`} />
+          {stateBadge.label}
+        </span>
+
+        <div
+          aria-live="polite"
+          className={`inline-flex flex-wrap items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+            redFlagTriggered
+              ? "border-red-300 bg-red-50 text-red-900"
+              : "border-slate-200 bg-slate-50 text-slate-700"
+          }`}
+        >
+          <span>STT {formatMs(sttMs)}</span>
+          <span className="opacity-40">|</span>
+          <span>Agent {formatMs(agentMs)}</span>
+          <span className="opacity-40">|</span>
+          <span>Polly {formatMs(pollyMs)}</span>
+          <span className="opacity-40">|</span>
+          <span
+            className={`inline-flex items-center gap-1 font-bold ${
+              redFlagTriggered ? "text-red-700" : "text-emerald-700"
+            }`}
+          >
+            {redFlagTriggered ? (
+              <ShieldAlert className="h-3.5 w-3.5" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            )}
+            Red-flag check: {redFlagTriggered ? "Triggered" : "Clear"}
+          </span>
+        </div>
+      </div>
+
+      {/* Emergency Call 112 Banner (halts booking in this session) */}
       {emergencyInfo && (
         <div
           role="alert"
-          className="border-b-2 border-red-400 bg-red-50 px-4 py-3 text-red-950"
+          className="border-b-2 border-red-500 bg-red-50 px-4 py-3 text-red-950"
         >
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
-            <div className="text-sm">
+            <ShieldAlert className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
+            <div className="text-sm space-y-1.5">
               <p className="font-extrabold text-red-900">
-                Emergency Escalated — Call Immediately
+                Emergency Detected — Call 112 Immediately
               </p>
-              <div className="mt-1.5 flex flex-wrap gap-2">
+              <p className="text-xs font-medium text-red-800">
+                Booking is halted for this session for your safety. Tap New Call
+                to start a fresh session after getting help.
+              </p>
+              <div className="flex flex-wrap gap-2">
                 <a
                   href={`tel:${emergencyInfo.nationalEmergency}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white"
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm"
                 >
                   <Phone className="h-3.5 w-3.5" />
-                  National: {emergencyInfo.nationalEmergency} / 108
+                  Call {emergencyInfo.nationalEmergency} / 108
                 </a>
                 <a
                   href={`tel:${emergencyInfo.emergencyHelpline}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white border border-red-300 px-3 py-1 text-xs font-bold text-red-800"
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-800"
                 >
                   <Phone className="h-3.5 w-3.5" />
                   Helpline: {emergencyInfo.emergencyHelpline}
                 </a>
                 <a
                   href={`tel:${emergencyInfo.ambulanceDispatch}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white border border-red-300 px-3 py-1 text-xs font-bold text-red-800"
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-800"
                 >
                   <Phone className="h-3.5 w-3.5" />
                   Ambulance: {emergencyInfo.ambulanceDispatch}
@@ -321,8 +655,9 @@ export function AnayaReceptionistPanel({
                 Appointment Confirmed ({latestBooking.bookingId})
               </p>
               <p className="text-xs text-emerald-800 mt-0.5">
-                {latestBooking.patientName} • {latestBooking.doctorName} ({latestBooking.specialty}) •{" "}
-                {latestBooking.date} at {latestBooking.displayTime}
+                {latestBooking.patientName} • {latestBooking.doctorName} (
+                {latestBooking.specialty}) • {latestBooking.date} at{" "}
+                {latestBooking.displayTime}
               </p>
             </div>
           </div>
@@ -336,14 +671,16 @@ export function AnayaReceptionistPanel({
             msg.role === "assistant" &&
             !latestBooking &&
             !emergencyInfo &&
-            !isSending &&
+            !isBusy &&
             idx === messages.length - 1 &&
             Boolean(msg.offeredSlots && msg.offeredSlots.length > 0);
 
           return (
             <div key={msg.id} className="space-y-2">
               <div
-                className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+                className={`flex ${
+                  msg.role === "user" ? "justify-end" : "justify-start"
+                }`}
               >
                 <div
                   className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
@@ -355,7 +692,7 @@ export function AnayaReceptionistPanel({
                   }`}
                 >
                   <p className="text-[11px] font-bold uppercase tracking-wide opacity-70 mb-1">
-                    {msg.role === "user" ? "Caller" : "Anaya"}
+                    {msg.role === "user" ? "Caller" : "Aanya"}
                   </p>
                   <p>{msg.text}</p>
                 </div>
@@ -389,32 +726,67 @@ export function AnayaReceptionistPanel({
           );
         })}
 
-        {isSending && (
-          <div className="flex justify-start">
-            <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
-              <Loader2 className="h-4 w-4 animate-spin text-sky-700" />
-              <span>Anaya is replying...</span>
+        {/* Live Partial Captions */}
+        {(isListening || partialTranscript) && (
+          <div className="flex justify-end">
+            <div className="max-w-[85%] rounded-2xl rounded-br-sm border border-dashed border-sky-300 bg-sky-50 px-4 py-2.5 text-sm text-sky-900">
+              <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-sky-700 mb-0.5">
+                <Radio className="h-3 w-3 animate-pulse" />
+                Live caption
+              </p>
+              <p className="italic">
+                {partialTranscript ||
+                  (language === "hi-IN"
+                    ? "सुन रही हूँ... बोलिए"
+                    : "Listening... speak now")}
+              </p>
             </div>
           </div>
         )}
 
-        {/* Quick Starter Chips on first message */}
-        {messages.length === 1 && !isSending && (
-          <div className="pt-2">
-            <p className="text-xs font-semibold text-slate-500 mb-2">
-              Try saying or tapping:
+        {isBusy && (
+          <div className="flex justify-start">
+            <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+              <Loader2 className="h-4 w-4 animate-spin text-sky-700" />
+              <span>Aanya is thinking...</span>
+            </div>
+          </div>
+        )}
+
+        {/* 3 Big One-Click Demo Buttons on Fresh Session */}
+        {messages.length === 1 && !isBusy && !isLocked && (
+          <div className="pt-2 space-y-2">
+            <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+              One-click demo scenarios:
             </p>
-            <div className="flex flex-wrap gap-2">
-              {QUICK_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => void handleSend(prompt)}
-                  className="rounded-full border border-sky-200 bg-white px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-50 transition"
-                >
-                  {prompt}
-                </button>
-              ))}
+            <div className="grid gap-2 sm:grid-cols-3">
+              {DEMO_BUTTONS.map((demo) => {
+                const style =
+                  demo.variant === "emergency"
+                    ? "border-red-300 bg-red-50 text-red-950 hover:bg-red-100"
+                    : demo.variant === "hi"
+                    ? "border-orange-300 bg-orange-50 text-orange-950 hover:bg-orange-100"
+                    : "border-sky-300 bg-sky-50 text-sky-950 hover:bg-sky-100";
+
+                return (
+                  <button
+                    key={demo.id}
+                    type="button"
+                    onClick={() => void handleSend(demo.prompt, demo.language)}
+                    className={`rounded-2xl border-2 px-3.5 py-3 text-left transition shadow-sm ${style}`}
+                  >
+                    <p className="text-xs font-extrabold flex items-center gap-1.5">
+                      {demo.variant === "emergency" && (
+                        <ShieldAlert className="h-4 w-4 text-red-600 shrink-0" />
+                      )}
+                      {demo.label}
+                    </p>
+                    <p className="mt-0.5 text-[11px] opacity-80">
+                      {demo.sublabel}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -432,65 +804,92 @@ export function AnayaReceptionistPanel({
           <button
             type="button"
             onClick={() => setError(null)}
-            className="ml-2 font-bold text-red-800"
+            className="ml-2 rounded p-0.5 font-bold text-red-800 hover:bg-red-100"
+            aria-label="Dismiss error"
           >
-            ×
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* Voice + Text Input Bar */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void handleSend();
-        }}
-        className="border-t border-slate-200 bg-white p-3 flex items-center gap-2"
-      >
-        <button
-          type="button"
-          onClick={handleToggleMic}
-          disabled={isSending}
-          className={`inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl px-4 font-bold transition ${
-            isListening
-              ? "bg-red-600 text-white animate-pulse"
-              : "border border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100"
-          }`}
-          aria-label={isListening ? "Stop listening" : "Speak in English"}
-        >
-          {isListening ? (
-            <>
-              <MicOff className="h-5 w-5" />
-              <span className="hidden sm:inline">Listening...</span>
-            </>
-          ) : (
-            <>
-              <Mic className="h-5 w-5" />
-              <span className="hidden sm:inline">Speak</span>
-            </>
-          )}
-        </button>
+      {/* Large Tap to Talk + Text Input Area */}
+      <div className="border-t border-slate-200 bg-white p-3 space-y-2">
+        <div className="flex flex-col items-center gap-1">
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            disabled={isBusy || isLocked}
+            className={`inline-flex w-full min-h-14 items-center justify-center gap-2.5 rounded-2xl px-6 text-base font-extrabold shadow-sm transition disabled:opacity-50 ${
+              isListening
+                ? "bg-red-600 text-white animate-pulse hover:bg-red-700"
+                : isLocked
+                ? "bg-slate-200 text-slate-600 cursor-not-allowed"
+                : "bg-sky-700 text-white hover:bg-sky-800"
+            }`}
+            aria-label={isListening ? "Stop listening" : "Tap to talk"}
+          >
+            {isListening ? (
+              <>
+                <MicOff className="h-5 w-5" />
+                <span>
+                  {isUserSpeaking
+                    ? "Listening... (stop speaking to send)"
+                    : "Tap to stop listening"}
+                </span>
+              </>
+            ) : (
+              <>
+                <Mic className="h-5 w-5" />
+                <span>
+                  {isLocked
+                    ? "Session paused — Call 112"
+                    : language === "hi-IN"
+                    ? "बोलने के लिए टैप करें (Tap to talk)"
+                    : "Tap to talk"}
+                </span>
+              </>
+            )}
+          </button>
+          <p className="text-[11px] text-slate-500">
+            Tap the mic, speak in English or हिन्दी, and pause ~1 second when
+            finished.
+          </p>
+        </div>
 
-        <input
-          type="text"
-          value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-          placeholder="Type your symptoms or reply in English..."
-          className="field-input flex-1"
-          disabled={isSending}
-          aria-label="Type your message to Anaya"
-        />
-
-        <button
-          type="submit"
-          disabled={isSending || !inputText.trim()}
-          className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-sky-700 px-4 font-bold text-white transition hover:bg-sky-800 disabled:opacity-50"
-          aria-label="Send message"
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSend();
+          }}
+          className="flex items-center gap-2"
         >
-          <Send className="h-4 w-4" />
-          <span className="hidden sm:inline">Send</span>
-        </button>
-      </form>
+          <input
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            placeholder={
+              isLocked
+                ? "Session halted after emergency alert. Tap New Call to restart."
+                : language === "hi-IN"
+                ? "हिन्दी या English में अपने लक्षण लिखें..."
+                : "Or type your symptoms or reply here..."
+            }
+            className="field-input flex-1 disabled:bg-slate-100 disabled:text-slate-500"
+            disabled={isBusy || isLocked}
+            aria-label="Type your message to Aanya"
+          />
+
+          <button
+            type="submit"
+            disabled={isBusy || isLocked || !inputText.trim()}
+            className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 font-bold text-white transition hover:bg-slate-800 disabled:opacity-40"
+            aria-label="Send message"
+          >
+            <Send className="h-4 w-4" />
+            <span className="hidden sm:inline">Send</span>
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
@@ -505,10 +904,10 @@ export function AITriageDrawer() {
         type="button"
         onClick={() => setIsOpen(true)}
         className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-2xl bg-sky-700 px-4 py-3.5 font-bold text-white shadow-xl shadow-sky-950/25 transition hover:bg-sky-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-400"
-        aria-label="Talk to Anaya Receptionist"
+        aria-label="Talk to Aanya Receptionist"
       >
         <Mic className="h-5 w-5" />
-        <span className="text-sm">Talk to Anaya</span>
+        <span className="text-sm">Talk to Aanya</span>
       </button>
     );
   }
@@ -520,7 +919,7 @@ export function AITriageDrawer() {
         onClick={() => setIsOpen(false)}
         aria-hidden="true"
       />
-      <div className="relative w-full max-w-lg h-[90vh] md:h-[82vh] bg-white rounded-t-3xl md:rounded-3xl shadow-2xl overflow-hidden animate-slide-up">
+      <div className="relative w-full max-w-lg h-[90vh] md:h-[85vh] bg-white rounded-t-3xl md:rounded-3xl shadow-2xl overflow-hidden animate-slide-up">
         <AnayaReceptionistPanel compact onClose={() => setIsOpen(false)} />
       </div>
     </div>

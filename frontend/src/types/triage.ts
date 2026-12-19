@@ -5,9 +5,11 @@ export type ChatRole = "user" | "assistant";
 export type VoiceLanguage = "auto" | "en-IN" | "hi-IN";
 
 export interface TelemetryMetrics {
-  sttMs: number;
-  llmMs: number;
-  ttsMs: number;
+  sttMs?: number;
+  llmMs?: number;
+  ttsMs?: number;
+  agentMs?: number;
+  pollyMs?: number;
 }
 
 export interface SafetyCheckStatus {
@@ -40,7 +42,7 @@ export interface ChatToolCallSummary {
 
 export interface ChatApiResponse {
   sessionId: string;
-  provider: string;
+  provider?: string;
   language?: string;
   reply: string;
   escalated?: boolean;
@@ -50,6 +52,7 @@ export interface ChatApiResponse {
   safetyCheck?: SafetyCheckStatus;
   telemetry?: TelemetryMetrics;
   audioBase64?: string | null;
+  audioUrl?: string | null;
   audioContentType?: string;
   ttsProvider?: string;
 }
