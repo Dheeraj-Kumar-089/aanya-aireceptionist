@@ -36,9 +36,26 @@ export function createDynamoClients() {
   return { rawClient, docClient };
 }
 
+export function getAiAwsClientConfig(sourceConfig = config) {
+  const region = sourceConfig.AI_AWS_REGION || sourceConfig.AWS_REGION;
+  if (sourceConfig.AI_AWS_ACCESS_KEY_ID && sourceConfig.AI_AWS_SECRET_ACCESS_KEY) {
+    return {
+      region,
+      credentials: {
+        accessKeyId: sourceConfig.AI_AWS_ACCESS_KEY_ID,
+        secretAccessKey: sourceConfig.AI_AWS_SECRET_ACCESS_KEY,
+        ...(sourceConfig.AI_AWS_SESSION_TOKEN
+          ? { sessionToken: sourceConfig.AI_AWS_SESSION_TOKEN }
+          : {}),
+      },
+    };
+  }
+  return { region };
+}
+
 export function createBedrockClient() {
   return new BedrockRuntimeClient({
-    region: config.AWS_REGION,
+    ...getAiAwsClientConfig(),
     maxAttempts: 3,
   });
 }
@@ -52,7 +69,7 @@ export function createPollyClient() {
 
 export function createTranscribeClient() {
   return new TranscribeStreamingClient({
-    region: config.AWS_REGION,
+    ...getAiAwsClientConfig(),
     maxAttempts: 2,
   });
 }

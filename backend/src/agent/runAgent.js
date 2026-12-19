@@ -1,7 +1,7 @@
 import { ConverseCommand, ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
 import { Agent, BedrockModel } from "@strands-agents/sdk";
 import { config } from "../config/config.js";
-import { createBedrockClient } from "../config/db.js";
+import { createBedrockClient, getAiAwsClientConfig } from "../config/db.js";
 import { BEDROCK_TOOL_CONFIG, buildStrandsTools } from "../tools/clinicTools.js";
 
 export function sanitizeSpokenText(text = "") {
@@ -61,9 +61,18 @@ async function runStrandsAdapter({
     },
   });
 
+  const aiClientConfig = getAiAwsClientConfig();
   const model = new BedrockModel({
     modelId: config.BEDROCK_MODEL_ID,
-    region: config.AWS_REGION,
+    region: aiClientConfig.region,
+    ...(aiClientConfig.credentials
+      ? {
+          clientConfig: {
+            region: aiClientConfig.region,
+            credentials: aiClientConfig.credentials,
+          },
+        }
+      : {}),
     maxTokens: 250,
     temperature: 0.3,
     stream: true,

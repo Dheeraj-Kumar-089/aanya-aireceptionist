@@ -177,3 +177,33 @@ test("createPlainClinicTools wraps findSlots, bookSlot, escalateToStaff, and get
     assert.equal(conflict.slotTaken, true);
   }
 });
+
+test("getAiAwsClientConfig uses default credentials when AI_AWS_* is unset and scoped credentials when set", async () => {
+  const { getAiAwsClientConfig } = await import("../src/config/db.js");
+
+  const defaultCfg = getAiAwsClientConfig({
+    AWS_REGION: "ap-south-1",
+    AI_AWS_REGION: "",
+    AI_AWS_ACCESS_KEY_ID: "",
+    AI_AWS_SECRET_ACCESS_KEY: "",
+    AI_AWS_SESSION_TOKEN: "",
+  });
+  assert.deepEqual(defaultCfg, { region: "ap-south-1" });
+  assert.equal("credentials" in defaultCfg, false);
+
+  const scopedCfg = getAiAwsClientConfig({
+    AWS_REGION: "ap-south-1",
+    AI_AWS_REGION: "us-east-1",
+    AI_AWS_ACCESS_KEY_ID: "AKIATESTKEY",
+    AI_AWS_SECRET_ACCESS_KEY: "secretTestKey",
+    AI_AWS_SESSION_TOKEN: "sessionToken123",
+  });
+  assert.deepEqual(scopedCfg, {
+    region: "us-east-1",
+    credentials: {
+      accessKeyId: "AKIATESTKEY",
+      secretAccessKey: "secretTestKey",
+      sessionToken: "sessionToken123",
+    },
+  });
+});
