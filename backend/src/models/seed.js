@@ -7,6 +7,8 @@ import {
   buildSeedBookings,
   buildSeedSlots,
 } from "./seedData.js";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 export async function seedDynamo() {
   const { rawClient, docClient } = createDynamoClients();
@@ -44,7 +46,10 @@ export async function seedDynamo() {
   }
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   seedDynamo().catch((err) => {
     console.error("[db:seed] Failed:", err);
     process.exit(1);

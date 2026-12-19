@@ -1,3 +1,5 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { DescribeTableCommand } from "@aws-sdk/client-dynamodb";
 import { ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import { SynthesizeSpeechCommand } from "@aws-sdk/client-polly";
@@ -165,7 +167,10 @@ export async function runAwsPreflightChecks() {
   return results;
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   console.log(
     `[aws:check] Checking AWS services in region=${config.AWS_REGION}, endpoint=${
       config.DYNAMODB_ENDPOINT || "AWS"

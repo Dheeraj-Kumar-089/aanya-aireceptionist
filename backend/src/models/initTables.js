@@ -7,7 +7,8 @@ import {
 import { config } from "../config/config.js";
 import { createDynamoClients } from "../config/db.js";
 import { getTableDefinitions } from "./tableSchemas.js";
-
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 async function ensureTable(rawClient, definition) {
   const { TableName } = definition;
   try {
@@ -58,7 +59,10 @@ export async function initTables() {
   }
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) {
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   initTables().catch((err) => {
     console.error("[db:init] Failed:", err);
     process.exit(1);
