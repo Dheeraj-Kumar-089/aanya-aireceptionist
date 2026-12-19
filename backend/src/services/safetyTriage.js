@@ -32,9 +32,15 @@ const RED_FLAG_RULES = [
   { category: "chest_pain", phrase: "chest pain" },
   { category: "chest_pain", phrase: "chest pressure" },
   { category: "chest_pain", phrase: "chest tightness" },
+  { category: "chest_pain", phrase: "chest heaviness" },
   { category: "chest_pain", phrase: "crushing chest" },
   { category: "chest_pain", phrase: "pain in chest" },
   { category: "chest_pain", phrase: "pain in my chest" },
+  {
+    category: "chest_pain",
+    phrase: "pressure in chest",
+    pattern: "\\b(?:tight\\s+)?(?:pressure|tightness|heaviness|pain)\\s+in\\s+(?:the\\s+|my\\s+)?chest\\b",
+  },
   { category: "chest_pain", phrase: "heart attack" },
   { category: "chest_pain", phrase: "seene me dard" },
   { category: "chest_pain", phrase: "seene mein dard" },
@@ -220,6 +226,9 @@ function isNegated(text, matchIndex, matchLength) {
 }
 
 function buildPhraseRegex(entry) {
+  if (entry.pattern) {
+    return new RegExp(entry.pattern, "gi");
+  }
   const escaped = entry.phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (entry.unicode) {
     return new RegExp(escaped, "gi");

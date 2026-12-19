@@ -47,6 +47,25 @@ test("safetyGuard covers all 9 red-flag categories across EN, Hinglish, and Deva
   }
 });
 
+test("safetyGuard detects chest pressure/tightness variants and respects negation (BUG-06)", () => {
+  for (const phrase of [
+    "I feel tight pressure in my chest",
+    "There is pressure in my chest",
+    "Having chest heaviness and tightness in the chest",
+  ]) {
+    const res = safetyGuard(phrase);
+    assert.equal(res.triggered, true, `Expected trigger for: ${phrase}`);
+    assert.equal(res.category, "chest_pain");
+  }
+
+  const negated = safetyGuard("No pressure in my chest, just mild fever");
+  assert.equal(negated.triggered, false);
+
+  const secondClause = safetyGuard("No fever, but tight pressure in my chest");
+  assert.equal(secondClause.triggered, true);
+  assert.equal(secondClause.category, "chest_pain");
+});
+
 test("routeDepartment routes winter fever to General Medicine and wheezing/COPD to Pulmonology", () => {
   const gm = routeDepartment("I have fever, sore throat, and body ache");
   assert.equal(gm.department, "General Medicine");
