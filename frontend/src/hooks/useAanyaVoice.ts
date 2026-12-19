@@ -4,6 +4,12 @@ import type { ChatApiResponse, VoiceLanguage } from "@/types";
 
 export type VoicePipelineMode = "aws-ws" | "wav-http" | "browser-speech";
 
+export interface PlayReplyAudioOptions {
+  audioUrl?: string | null;
+  allowBargeIn?: boolean;
+  allowTtsFallback?: boolean;
+}
+
 type VadWorkletMessage =
   | {
       type: "speech_start";
@@ -86,6 +92,7 @@ export function useAanyaVoice({
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
   const [partialTranscript, setPartialTranscript] = useState("");
   const [voiceMode, setVoiceMode] = useState<VoicePipelineMode>("aws-ws");
 
@@ -95,6 +102,7 @@ export function useAanyaVoice({
   const utteranceGenRef = useRef(0);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const awaitingWsResponseRef = useRef(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
@@ -110,9 +118,14 @@ export function useAanyaVoice({
   // Refs prevent stale closures inside AudioWorklet / audio event callbacks
   const isListeningRef = useRef(false);
   const isSpeakingRef = useRef(false);
+  const autoRestartOnBargeInRef = useRef(autoRestartOnBargeIn);
   const voiceModeRef = useRef<VoicePipelineMode>("aws-ws");
   const startListeningRef = useRef<() => Promise<void>>(async () => {});
   const stopListeningRef = useRef<() => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    autoRestartOnBargeInRef.current = autoRestartOnBargeIn;
+  }, [autoRestartOnBargeIn]);
 
   const stopBargeInMonitor = useCallback(() => {
     bargeInGenRef.current += 1;
@@ -222,7 +235,7 @@ export function useAanyaVoice({
         }
         if (data.type === "speech_start" && data.reason === "barge_in") {
           stopSpeaking();
-          if (autoRestartOnBargeIn && !isListeningRef.current) {
+          if (autoRestartOnBargeInRef.current && !isListeningRef.current) {
             void startListeningRef.current();
           }
         }
@@ -237,10 +250,10 @@ export function useAanyaVoice({
     } catch {
       // Silently skip barge-in monitor if mic access isn't available
     }
-  }, [autoRestartOnBargeIn, enableVad, silenceMs, stopBargeInMonitor, stopSpeaking]);
+  }, [enableVad, silenceMs, stopBargeInMonitor, stopSpeaking]);
 
   const speakWithBrowserFallback = useCallback(
-    (text: string, lang?: string) => {
+    (text: string, lang?: string, allowBargeIn = true) => {
       if (
         !voiceOutputEnabled ||
         typeof window === "undefined" ||
@@ -264,7 +277,9 @@ export function useAanyaVoice({
         if (utteranceGenRef.current !== myUtteranceGen) return;
         isSpeakingRef.current = true;
         setIsSpeaking(true);
-        void startBargeInMonitor();
+        if (allowBargeIn) {
+          void startBargeInMonitor();
+        }
       };
       utterance.onend = () => {
         if (utteranceGenRef.current !== myUtteranceGen) return;
@@ -284,35 +299,75 @@ export function useAanyaVoice({
   );
 
   const playReplyAudio = useCallback(
-    (audioBase64: string | null | undefined, fallbackText: string, lang?: string) => {
+    (
+      audioBase64: string | null | undefined,
+      fallbackText: string,
+      lang?: string,
+      options?: PlayReplyAudioOptions
+    ) => {
       if (!voiceOutputEnabled) return;
+
+      const allowBargeIn = options?.allowBargeIn ?? true;
+      const allowTtsFallback = options?.allowTtsFallback ?? true;
+      const externalUrl = options?.audioUrl?.trim() || "";
+
       stopSpeaking();
 
-      if (!audioBase64) {
-        speakWithBrowserFallback(fallbackText, lang);
+      const fallbackOrStop = () => {
+        stopSpeaking();
+        if (allowTtsFallback) {
+          speakWithBrowserFallback(fallbackText, lang, allowBargeIn);
+        }
+      };
+
+      let src = "";
+      let isObjectUrl = false;
+      let watchdogMs = 1500;
+
+      if (audioBase64) {
+        try {
+          const binary = atob(audioBase64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i += 1) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+          const blob = new Blob([bytes], { type: "audio/mpeg" });
+          src = URL.createObjectURL(blob);
+          isObjectUrl = true;
+          audioUrlRef.current = src;
+        } catch {
+          if (!externalUrl) {
+            if (allowTtsFallback) {
+              speakWithBrowserFallback(fallbackText, lang, allowBargeIn);
+            }
+            return;
+          }
+        }
+      }
+
+      if (!src && externalUrl) {
+        src = externalUrl;
+        isObjectUrl = false;
+        watchdogMs = 3000;
+      }
+
+      if (!src) {
+        if (allowTtsFallback) {
+          speakWithBrowserFallback(fallbackText, lang, allowBargeIn);
+        }
         return;
       }
 
       try {
-        const binary = atob(audioBase64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        const blob = new Blob([bytes], { type: "audio/mpeg" });
-        const url = URL.createObjectURL(blob);
-        audioUrlRef.current = url;
-
-        const audio = new Audio(url);
+        const audio = new Audio(src);
         audioElRef.current = audio;
 
         let started = false;
         watchdogRef.current = window.setTimeout(() => {
           if (!started && audioElRef.current === audio) {
-            stopSpeaking();
-            speakWithBrowserFallback(fallbackText, lang);
+            fallbackOrStop();
           }
-        }, 1500);
+        }, watchdogMs);
 
         audio.onplay = () => {
           if (audioElRef.current !== audio) return;
@@ -323,7 +378,9 @@ export function useAanyaVoice({
           }
           isSpeakingRef.current = true;
           setIsSpeaking(true);
-          void startBargeInMonitor();
+          if (allowBargeIn) {
+            void startBargeInMonitor();
+          }
         };
         audio.onended = () => {
           if (audioElRef.current !== audio) return;
@@ -331,17 +388,21 @@ export function useAanyaVoice({
         };
         audio.onerror = () => {
           if (audioElRef.current !== audio) return;
-          stopSpeaking();
-          speakWithBrowserFallback(fallbackText, lang);
+          fallbackOrStop();
         };
 
         void audio.play().catch(() => {
           if (audioElRef.current !== audio) return;
-          stopSpeaking();
-          speakWithBrowserFallback(fallbackText, lang);
+          fallbackOrStop();
         });
       } catch {
-        speakWithBrowserFallback(fallbackText, lang);
+        if (isObjectUrl && audioUrlRef.current) {
+          URL.revokeObjectURL(audioUrlRef.current);
+          audioUrlRef.current = null;
+        }
+        if (allowTtsFallback) {
+          speakWithBrowserFallback(fallbackText, lang, allowBargeIn);
+        }
       }
     },
     [speakWithBrowserFallback, startBargeInMonitor, stopSpeaking, voiceOutputEnabled]
@@ -361,6 +422,18 @@ export function useAanyaVoice({
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
+    }
+  }, []);
+
+  const closeActiveSocket = useCallback(() => {
+    const existing = wsRef.current;
+    wsRef.current = null;
+    awaitingWsResponseRef.current = false;
+    if (existing) {
+      existing.onmessage = null;
+      existing.onerror = null;
+      existing.onclose = null;
+      existing.close();
     }
   }, []);
 
@@ -455,12 +528,15 @@ export function useAanyaVoice({
 
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
+      awaitingWsResponseRef.current = true;
+      setIsProcessing(true);
       ws.send(JSON.stringify({ type: "stop" }));
       return;
     }
 
     // WAV HTTP fallback if WS never opened but PCM chunks exist
     if (pcmChunksRef.current.length > 0 && voiceModeRef.current === "wav-http") {
+      setIsProcessing(true);
       try {
         const wavBlob = encodePcm16ToWav(pcmChunksRef.current, 16000);
         pcmChunksRef.current = [];
@@ -469,12 +545,18 @@ export function useAanyaVoice({
           startBrowserSpeechFallback();
           return;
         }
-        if (res.reply) {
-          playReplyAudio(res.audioBase64, res.reply, res.language);
+        if (res.reply || res.escalated) {
+          playReplyAudio(res.audioBase64, res.reply, res.language, {
+            audioUrl: res.audioUrl,
+            allowBargeIn: !res.escalated,
+            allowTtsFallback: true,
+          });
           onVoiceTurnResult(res);
         }
       } catch (err) {
         onError(err instanceof Error ? err.message : "Voice upload failed.");
+      } finally {
+        setIsProcessing(false);
       }
     }
   }, [
@@ -489,6 +571,8 @@ export function useAanyaVoice({
 
   const startListening = useCallback(async () => {
     stopSpeaking();
+    closeActiveSocket();
+    setIsProcessing(false);
     setPartialTranscript("");
     setIsUserSpeaking(false);
     pcmChunksRef.current = [];
@@ -582,30 +666,45 @@ export function useAanyaVoice({
           if (msg.type === "partial") {
             setPartialTranscript(msg.text || "");
           } else if (msg.type === "filler") {
-            if (msg.audioBase64) {
-              playReplyAudio(msg.audioBase64, "", msg.language);
+            if (msg.audioBase64 || msg.audioUrl) {
+              playReplyAudio(msg.audioBase64, "", msg.language, {
+                audioUrl: msg.audioUrl,
+                allowBargeIn: false,
+                allowTtsFallback: false,
+              });
             }
           } else if (msg.type === "interrupt_emergency") {
             isListeningRef.current = false;
             setIsListening(false);
+            setIsProcessing(false);
             setPartialTranscript("");
             cleanupCapture();
-            ws.close();
-            playReplyAudio(msg.audioBase64, msg.reply, msg.language);
+            closeActiveSocket();
+            playReplyAudio(msg.audioBase64, msg.reply, msg.language, {
+              audioUrl: msg.audioUrl,
+              allowBargeIn: false,
+              allowTtsFallback: true,
+            });
             onVoiceTurnResult({ ...msg, isInterrupt: true });
           } else if (msg.type === "response") {
             isListeningRef.current = false;
             setIsListening(false);
+            setIsProcessing(false);
             setPartialTranscript("");
             cleanupCapture();
-            ws.close();
-            playReplyAudio(msg.audioBase64, msg.reply, msg.language);
+            closeActiveSocket();
+            playReplyAudio(msg.audioBase64, msg.reply, msg.language, {
+              audioUrl: msg.audioUrl,
+              allowBargeIn: true,
+              allowTtsFallback: true,
+            });
             onVoiceTurnResult(msg);
           } else if (msg.type === "stt_unavailable") {
             isListeningRef.current = false;
             setIsListening(false);
+            setIsProcessing(false);
             cleanupCapture();
-            ws.close();
+            closeActiveSocket();
             startBrowserSpeechFallback();
           }
         } catch {
@@ -617,12 +716,23 @@ export function useAanyaVoice({
         voiceModeRef.current = "wav-http";
         setVoiceMode("wav-http");
       };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (awaitingWsResponseRef.current) {
+          awaitingWsResponseRef.current = false;
+          setIsProcessing(false);
+        }
+      };
     } catch {
       cleanupCapture();
       startBrowserSpeechFallback();
     }
   }, [
     cleanupCapture,
+    closeActiveSocket,
     enableVad,
     language,
     onVoiceTurnResult,
@@ -645,14 +755,19 @@ export function useAanyaVoice({
     return () => {
       stopSpeaking();
       cleanupCapture();
-      wsRef.current?.close();
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
+      closeActiveSocket();
     };
-  }, [cleanupCapture, stopSpeaking]);
+  }, [cleanupCapture, closeActiveSocket, stopSpeaking]);
 
   return {
     isListening,
     isSpeaking,
     isUserSpeaking,
+    isProcessing,
     partialTranscript,
     voiceMode,
     startListening,
@@ -661,3 +776,4 @@ export function useAanyaVoice({
     playReplyAudio,
   };
 }
+

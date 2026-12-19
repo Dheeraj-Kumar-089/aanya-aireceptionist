@@ -23,7 +23,7 @@ export interface SlotRecord {
   displayTime: string;
   doctorName: string;
   specialty: string;
-  status: "AVAILABLE" | "BOOKED";
+  status: "AVAILABLE" | "BOOKED" | string;
   bookingId: string | null;
 }
 
@@ -41,7 +41,7 @@ export interface BookingRecord {
   symptoms: string;
   doctorBrief?: string;
   notes?: string;
-  status: "CONFIRMED" | "CANCELLED";
+  status: "CONFIRMED" | "CANCELLED" | string;
   createdAt: string;
 }
 
@@ -51,10 +51,17 @@ export interface CallLogRecord {
   callerAge: number | null;
   phone: string;
   symptoms: string;
+  translatedSymptoms?: string;
   summary?: string;
   doctorBrief?: string;
+  department?: string;
   language?: string;
+  outcome?: string;
   isEmergency: boolean;
+  redFlagTriggered?: boolean;
+  redFlagCategory?: string | null;
+  acknowledged?: boolean;
+  acknowledgedAt?: string | null;
   escalationStatus?: string;
   escalationReason?: string;
   emergencyNumbersGiven?: string[];
@@ -82,12 +89,13 @@ export interface WinterAdvisory {
   advisoryId: string;
   title: string;
   category: string;
-  severity: "info" | "warning" | "critical";
+  severity: "info" | "warning" | "critical" | string;
   message: string;
   active: boolean;
 }
 
 export interface DashboardData {
+  success?: boolean;
   storageMode: string;
   doctors: Doctor[];
   bookings: BookingRecord[];

@@ -1,95 +1,40 @@
-import type { ChatApiResponse } from "@/types";
+import type {
+  ActiveCallRecord,
+  BookingRecord,
+  CallLogRecord,
+  DashboardData as ClinicDashboardData,
+  Doctor,
+  EmergencyContacts,
+  SlotRecord,
+  WinterAdvisory,
+} from "@/types/clinic";
+import type { ChatApiResponse, VoiceLanguage } from "@/types/triage";
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(
+  /\/+$/,
+  ""
+);
 
-export interface EmergencyContacts {
-  emergencyHelpline: string;
-  ambulanceDispatch: string;
-  nationalEmergency: string;
-  receptionDesk: string;
-}
+export type {
+  ActiveCallRecord,
+  Doctor,
+  EmergencyContacts,
+};
+export type ClinicSlot = SlotRecord;
+export type Booking = BookingRecord;
+export type CallLog = CallLogRecord;
+export type Advisory = WinterAdvisory;
+export type ChatResponse = ChatApiResponse;
+export type DashboardData = ClinicDashboardData;
 
-export interface Doctor {
-  doctorId: string;
-  name: string;
-  specialty: string;
-  conditions: string[];
-  opdHours: string;
-  room: string;
-}
-
-export interface ClinicSlot {
-  slotId: string;
-  doctorId: string;
-  doctorName: string;
-  specialty: string;
-  slotTime: string;
-  displayTime: string;
-  date: string;
-  status: "AVAILABLE" | "BOOKED" | string;
-  bookingId: string | null;
-}
-
-export interface Booking {
-  bookingId: string;
-  patientName: string;
-  age: number | null;
-  phone: string;
-  doctorId: string;
-  doctorName: string;
-  specialty: string;
-  slotTime: string;
-  displayTime: string;
-  date: string;
-  symptoms: string;
-  notes?: string;
-  status: string;
-  createdAt: string;
-}
-
-export interface CallLog {
-  callId: string;
-  callerName: string;
-  callerAge: number | null;
-  phone: string;
-  symptoms: string;
-  summary?: string;
-  bookingId?: string | null;
-  isEmergency: boolean;
-  escalationStatus?: string;
-  escalationReason?: string;
-  emergencyNumbersGiven?: string[];
-  createdAt: string;
-  updatedAt?: string;
-}
-
-export interface Advisory {
-  advisoryId: string;
-  title: string;
-  category: string;
-  severity: "info" | "warning" | "critical" | string;
-  message: string;
-  active: boolean;
-}
-
-export interface ChatResponse {
-  sessionId: string;
-  provider?: string;
-  reply: string;
-  escalated?: boolean;
-  booking?: Booking | null;
-  emergencyContacts?: EmergencyContacts;
-  toolCalls?: Array<{ tool: string; input?: unknown; result?: unknown }>;
-}
-
-export interface DashboardData {
+export interface PrebuiltClipResponse {
   success: boolean;
-  storageMode: string;
-  doctors: Doctor[];
-  bookings: Booking[];
-  escalations: CallLog[];
-  callLogs: CallLog[];
-  advisories: Advisory[];
+  clipKey: string;
+  audioBase64?: string | null;
+  audioUrl?: string | null;
+  contentType?: string;
+  provider?: string;
+  [key: string]: unknown;
 }
 
 async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
@@ -100,21 +45,36 @@ async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || data.message || `Request failed (${response.status})`);
+    throw new Error(
+      data.error || data.message || `Request failed (${response.status})`
+    );
   }
   return data as T;
 }
 
-/** Send a caller message (spoken or typed) to Anaya. */
+/** Check backend health status. */
+export async function checkHealth(): Promise<{
+  ok?: boolean;
+  status?: string;
+  [key: string]: unknown;
+}> {
+  return apiRequest("/health");
+}
+
+/** Send a caller message (spoken or typed) to Aanya. */
 export async function sendChatMessage(params: {
   sessionId?: string | null;
   message: string;
+  language?: VoiceLanguage;
+  includeAudio?: boolean;
 }): Promise<ChatResponse> {
   return apiRequest<ChatResponse>("/api/chat", {
     method: "POST",
     body: JSON.stringify({
       sessionId: params.sessionId || undefined,
       message: params.message,
+      language: params.language,
+      includeAudio: params.includeAudio,
     }),
   });
 }
@@ -156,9 +116,44 @@ export async function createBooking(payload: {
   });
 }
 
-/** Load live Staff Dashboard data (bookings, escalations, doctors, winter advisories). */
+/** Load live Staff Dashboard data (bookings, escalations, call logs, active calls, advisories). */
 export async function fetchDashboard(): Promise<DashboardData> {
   return apiRequest<DashboardData>("/api/dashboard");
+}
+
+/** Acknowledge an emergency alert from the Staff Dashboard. */
+export async function acknowledgeAlert(
+  alertId: string
+): Promise<{ success: boolean; [key: string]: unknown }> {
+  return apiRequest(`/api/alerts/${encodeURIComponent(alertId)}/ack`, {
+    method: "POST",
+  });
+}
+
+/** Mark a dropped-call callback alert as resolved. */
+export async function resolveCallback(
+  callId: string
+): Promise<{ success: boolean; [key: string]: unknown }> {
+  return apiRequest(
+    `/api/calls/${encodeURIComponent(callId)}/callback-resolved`,
+    {
+      method: "POST",
+    }
+  );
+}
+
+/** Fetch a prebuilt audio clip (e.g. emergency 112 or filler MP3). */
+export async function fetchPrebuiltClip(
+  clipKey: string
+): Promise<PrebuiltClipResponse> {
+  return apiRequest<PrebuiltClipResponse>(
+    `/api/tts/clip/${encodeURIComponent(clipKey)}`
+  );
+}
+
+/** Build the Server-Sent Events URL for live dashboard updates. */
+export function eventsUrl(path = "/api/events"): string {
+  return `${API_BASE_URL}${path}`;
 }
 
 export function wsUrl(path: string): string {
