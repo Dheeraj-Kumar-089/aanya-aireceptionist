@@ -12,6 +12,7 @@ import {
   handleAcknowledgeAlert,
   handleCallbackResolved,
   handleCallDisconnect,
+  handleInternalReminder,
   streamEvents,
 } from "../controllers/clinic.controller.js";
 import { validateCreateBooking } from "../validator/clinic.validator.js";
@@ -29,6 +30,7 @@ router.get("/advisories", getAdvisories);
 router.get("/dashboard", getDashboard);
 router.get("/events", streamEvents);
 router.post("/alerts/:id/ack", handleAcknowledgeAlert);
+router.post("/reminders/internal", handleInternalReminder);
 router.post("/calls/:callId/disconnect", handleCallDisconnect);
 router.post("/calls/:callId/callback-resolved", handleCallbackResolved);
 

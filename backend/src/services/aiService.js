@@ -1,100 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { ConverseCommand, ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
 import { config } from "../config/config.js";
 import { createBedrockClient } from "../config/db.js";
 import { buildAanyaSystemPrompt } from "./aanyaPrompt.js";
-import { EMERGENCY_CONTACTS, detectLanguage, detectRedFlags } from "./safetyTriage.js";
-
-const TOOL_CONFIG = {
-  tools: [
-    {
-      toolSpec: {
-        name: "check_availability",
-        description:
-          "Check available doctor consultation slots for Aanya Winter Care Clinic on a date ('today', 'tomorrow', or YYYY-MM-DD), department/specialty, doctorName, or symptom.",
-        inputSchema: {
-          json: {
-            type: "object",
-            properties: {
-              date: { type: "string" },
-              specialty: { type: "string" },
-              department: { type: "string" },
-              doctorName: { type: "string" },
-              symptom: { type: "string" },
-            },
-          },
-        },
-      },
-    },
-    {
-      toolSpec: {
-        name: "book_appointment",
-        description:
-          "Book a confirmed consultation slot after the caller confirms patient details and slot time.",
-        inputSchema: {
-          json: {
-            type: "object",
-            properties: {
-              patientName: { type: "string" },
-              age: { type: "number" },
-              phone: { type: "string" },
-              doctorId: { type: "string" },
-              slotTime: { type: "string" },
-              symptoms: { type: "string" },
-            },
-            required: ["patientName", "doctorId", "slotTime"],
-          },
-        },
-      },
-    },
-    {
-      toolSpec: {
-        name: "escalate_emergency",
-        description:
-          "Immediately escalate a medical emergency (chest pain, trouble breathing, unconsciousness, severe bleeding) or direct ambulance request.",
-        inputSchema: {
-          json: {
-            type: "object",
-            properties: {
-              callerName: { type: "string" },
-              symptoms: { type: "string" },
-              reason: { type: "string" },
-            },
-            required: ["reason"],
-          },
-        },
-      },
-    },
-    {
-      toolSpec: {
-        name: "log_call",
-        description: "Save a brief summary and doctor pre-visit intake note to CallLogs.",
-        inputSchema: {
-          json: {
-            type: "object",
-            properties: {
-              callerName: { type: "string" },
-              symptoms: { type: "string" },
-              summary: { type: "string" },
-              doctorBrief: { type: "string" },
-              bookingId: { type: "string" },
-            },
-            required: ["summary"],
-          },
-        },
-      },
-    },
-  ],
-};
-
-function sanitizeSpokenText(text = "") {
-  return String(text || "")
-    .replace(/\*\*/g, "")
-    .replace(/[`#]/g, "")
-    .replace(/^\s*[-*•]\s+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+import {
+  EMERGENCY_CONTACTS,
+  detectLanguage,
+  detectRedFlags,
+  safetyGuard,
+} from "./safetyTriage.js";
+import { routeDepartment } from "./routing.js";
+import { createPlainClinicTools } from "../tools/clinicTools.js";
+import { runAgent, sanitizeSpokenText } from "../agent/runAgent.js";
+import { eventBus } from "./eventBus.js";
+import {
+  notifySnsEmergency,
+  scheduleBookingReminder,
+  translateSymptomToEnglish,
+} from "./tier2Hooks.js";
 
 function createSessionStore() {
   const sessions = new Map();
@@ -103,6 +25,8 @@ function createSessionStore() {
       if (!sessions.has(sessionId)) {
         sessions.set(sessionId, {
           callId: sessionId,
+          startedAt: new Date().toISOString(),
+          callStartedLogged: false,
           messages: [],
           offeredSlots: [],
           patientName: null,
@@ -150,44 +74,11 @@ export function createAiService(
 ) {
   const sessions = createSessionStore();
 
-  async function executeTool(name, input, session) {
-    switch (name) {
-      case "check_availability":
-        return clinicService.checkAvailability(input);
-      case "book_appointment":
-        return clinicService.bookAppointment(input);
-      case "escalate_emergency":
-        return clinicService.escalateEmergency({
-          callId: session.callId,
-          callerName: input.callerName || session.patientName,
-          callerAge: session.age,
-          phone: session.phone,
-          symptoms: input.symptoms || session.symptoms,
-          reason: input.reason,
-          language: session.language,
-        });
-      case "log_call":
-        return clinicService.logCall({
-          callId: session.callId,
-          callerName: input.callerName || session.patientName,
-          callerAge: session.age,
-          phone: session.phone,
-          symptoms: input.symptoms || session.symptoms,
-          summary: input.summary,
-          doctorBrief: input.doctorBrief,
-          bookingId: input.bookingId || session.bookingId,
-          transcript: session.messages,
-          language: session.language,
-        });
-      default:
-        return { error: `Unknown tool: ${name}` };
-    }
-  }
-
   async function handleMockTurn(session, message, { onToolStart } = {}) {
     const toolCalls = [];
     const text = message.trim();
     const isHindi = session.language === "hi-IN";
+    const plainTools = createPlainClinicTools(clinicService, session);
 
     extractCallerDetails(session, text);
 
@@ -198,8 +89,8 @@ export function createAiService(
     if (isHumanRequest) {
       return {
         reply: isHindi
-          ? `बिल्कुल, मैं यहाँ से कॉल ट्रांसफर नहीं कर सकती, लेकिन आप हमारे रिसेप्शन डेस्क नंबर ${EMERGENCY_CONTACTS.receptionDesk} पर सोमवार से शनिवार, सुबह 10:30 से शाम 6 बजे तक सीधे बात कर सकते हैं।`
-          : `Of course—I cannot transfer calls directly from here, but you can reach our front desk staff at ${EMERGENCY_CONTACTS.receptionDesk} Monday to Saturday, 10:30 AM to 6:00 PM IST.`,
+          ? `मैं यहाँ से कॉल ट्रांसफर नहीं कर सकती, कृपया हमारे रिसेप्शन डेस्क ${EMERGENCY_CONTACTS.receptionDesk} पर सोमवार से शनिवार, सुबह 10:30 से शाम 6 बजे तक बात करें।`
+          : `I cannot transfer calls directly from here, so please reach our front desk staff at ${EMERGENCY_CONTACTS.receptionDesk} Monday to Saturday, 10:30 AM to 6:00 PM IST.`,
         toolCalls,
         escalated: false,
       };
@@ -212,15 +103,15 @@ export function createAiService(
     if (isOutOfScope) {
       return {
         reply: isHindi
-          ? `मैं दवाई, डायग्नोसिस या बीमा की जानकारी नहीं दे सकती। कृपया सहायता के लिए हमारे रिसेप्शन नंबर ${EMERGENCY_CONTACTS.receptionDesk} पर कॉल करें, या अगर आप डॉक्टर से अपॉइंटमेंट चाहते हैं तो बताइए।`
-          : `I cannot provide medical diagnoses, medication advice, or insurance details—please call our reception desk at ${EMERGENCY_CONTACTS.receptionDesk}, or let me know if you would like to book a doctor visit.`,
+          ? "मैं चिकित्सकीय सलाह, निदान या दवाई नहीं बता सकती। अगर आप चाहें तो मैं डॉक्टर से अपॉइंटमेंट बुक कर सकती हूँ।"
+          : "I cannot advise on diagnoses or medicines, but I would be glad to book a doctor appointment for you.",
         toolCalls,
         escalated: false,
       };
     }
 
     const hasSymptoms =
-      /\b(fever|bukhar|cough|khansi|cold|zukam|jukam|chills|flu|viral|throat|headache|weakness|kamzori|asthma|copd|wheez|congestion)\b|बुखार|खांसी|जुकाम|दमा|कमज़ोरी/i.test(
+      /\b(fever|bukhar|cough|khansi|cold|zukam|jukam|chills|flu|viral|throat|body ache|sore throat|headache|weakness|kamzori|asthma|copd|wheez|congestion)\b|बुखार|खांसी|जुकाम|दमा|कमज़ोरी|बदन दर्द|गले में दर्द/i.test(
         text
       );
     if (hasSymptoms) {
@@ -261,40 +152,43 @@ export function createAiService(
       }
 
       if (chosen) {
-        await onToolStart?.("book_appointment");
+        await onToolStart?.("bookSlot");
         const callerName = session.patientName || "Ramesh";
-        const bookingResult = await clinicService.bookAppointment({
+        const bookingResult = await plainTools.bookSlot({
+          slotId: chosen.slotId,
           patientName: callerName,
-          age: session.age,
           phone: session.phone || "9800000000",
-          doctorId: chosen.doctorId,
-          slotTime: chosen.slotTime,
-          symptoms: session.symptoms || "Winter fever and cough",
+          age: session.age,
+          symptomsSummary: session.symptoms || "Winter fever and cough",
+          language: session.language,
         });
-        toolCalls.push({ tool: "book_appointment", result: bookingResult });
+        toolCalls.push({ tool: "bookSlot", result: bookingResult });
 
         if (bookingResult.success) {
-          session.bookingId = bookingResult.booking.bookingId;
-          await clinicService.logCall({
-            callId: session.callId,
-            callerName,
-            callerAge: session.age,
-            phone: session.phone || "9800000000",
-            symptoms: session.symptoms || "Winter fever and cough",
-            summary: `Booked ${chosen.doctorName} at ${chosen.displayTime} (${bookingResult.booking.bookingId}).`,
-            doctorBrief: bookingResult.booking.doctorBrief,
-            bookingId: bookingResult.booking.bookingId,
-            transcript: session.messages,
-            language: session.language,
-          });
-          toolCalls.push({ tool: "log_call", result: { success: true } });
-
           return {
             reply: isHindi
-              ? `आपका अपॉइंटमेंट ${chosen.doctorName} के साथ आज ${chosen.displayTime} बजे कन्फर्म हो गया है, और आपका बुकिंग नंबर ${bookingResult.booking.bookingId} है। कृपया गर्म कपड़े पहनकर आएं और अपनी नियमित दवाइयों की सूची साथ लाएं।`
-              : `I have confirmed your appointment with ${chosen.doctorName} on ${chosen.date} at ${chosen.displayTime}, and your booking reference is ${bookingResult.booking.bookingId}. Please stay warm and carry a list of any regular medicines you take.`,
+              ? `आपका अपॉइंटमेंट ${chosen.doctorName} के साथ ${chosen.date} को ${chosen.displayTime} बजे कन्फर्म हो गया है, और बुकिंग नंबर ${bookingResult.booking.bookingId} है। कृपया गर्म कपड़े पहनकर आएं।`
+              : `I have confirmed your appointment with ${chosen.doctorName} on ${chosen.date} at ${chosen.displayTime}, and your booking reference is ${bookingResult.booking.bookingId}. Please stay warm.`,
             toolCalls,
             booking: bookingResult.booking,
+            escalated: false,
+          };
+        }
+
+        if (bookingResult.slotTaken) {
+          const refreshed = await plainTools.findSlots({
+            department: chosen.department,
+            date: chosen.date,
+          });
+          session.offeredSlots = refreshed.availableSlots.slice(0, 2);
+          const alt = session.offeredSlots
+            .map((s) => `${s.displayTime} (${s.doctorName})`)
+            .join(" or ");
+          return {
+            reply: alt
+              ? `That slot was just taken. We still have ${alt} open—which works better?`
+              : "That slot was just taken and today is now full. Would you like me to check tomorrow?",
+            toolCalls,
             escalated: false,
           };
         }
@@ -302,12 +196,14 @@ export function createAiService(
     }
 
     if (hasSymptoms || wantsSlotOrBooking) {
-      await onToolStart?.("check_availability");
-      const availability = await clinicService.checkAvailability({
-        date: preferredDate,
+      await onToolStart?.("findSlots");
+      const routed = routeDepartment(session.symptoms || text);
+      const availability = await plainTools.findSlots({
+        department: routed.department,
         symptom: session.symptoms || text,
+        date: preferredDate,
       });
-      toolCalls.push({ tool: "check_availability", result: availability });
+      toolCalls.push({ tool: "findSlots", result: availability });
 
       if (availability.clinicClosed) {
         return {
@@ -338,11 +234,11 @@ export function createAiService(
 
       if (isHindi) {
         const prefix = hasSymptoms
-          ? "इस ठंड के मौसम में आपकी तबीयत खराब होने का सुनकर मुझे दुख हुआ।"
+          ? "इस ठंड में आपकी तबीयत खराब होने का सुनकर मुझे दुख हुआ।"
           : "मैं अपॉइंटमेंट बुक करने में आपकी मदद कर सकती हूँ।";
         const askSlot = session.patientName
-          ? `हमारे पास आज ${slotSummary} का समय उपलब्ध है—आप कौन सा समय कन्फर्म करना चाहेंगे?`
-          : `आज ${slotSummary} का समय खाली है—कृपया अपना नाम और पसंदीदा समय बताएं?`;
+          ? `हमारे पास ${slotSummary} का समय उपलब्ध है—आप कौन सा समय कन्फर्म करना चाहेंगे?`
+          : `हमारे पास ${slotSummary} का समय खाली है—कृपया अपना नाम और पसंदीदा समय बताएं?`;
         return {
           reply: `${prefix} ${askSlot}`,
           toolCalls,
@@ -367,165 +263,9 @@ export function createAiService(
     return {
       reply: isHindi
         ? "नमस्ते, मैं अन्या विंटर केयर क्लिनिक से बोल रही हूँ। आज आपकी क्या तबीयत है और मैं आपकी कैसे मदद कर सकती हूँ?"
-        : "Hello, this is Aanya at City Hospital Winter Care Desk. How are you feeling today, and how can I help you?",
+        : "Hello, this is Aanya at Aanya Winter Care Clinic. How are you feeling today, and how can I help you?",
       toolCalls,
       escalated: false,
-    };
-  }
-
-  async function streamBedrockTurn(session, { onToolStart, onSentence } = {}) {
-    const bedrock = bedrockClientFactory();
-    const conversation = session.messages.map((m) => ({
-      role: m.role,
-      content: [{ text: m.text }],
-    }));
-
-    const toolCalls = [];
-    let finalText = "";
-    let booking = null;
-    let escalated = false;
-
-    for (let step = 0; step < 5; step += 1) {
-      let respStream;
-      try {
-        const streamCmd = new ConverseStreamCommand({
-          modelId: config.BEDROCK_MODEL_ID,
-          system: [{ text: buildAanyaSystemPrompt() }],
-          messages: conversation,
-          toolConfig: TOOL_CONFIG,
-          inferenceConfig: { maxTokens: 250, temperature: 0.3 },
-        });
-        respStream = await bedrock.send(streamCmd);
-      } catch (err) {
-        // Fallback to non-streaming ConverseCommand if a model/mock doesn't support ConverseStream
-        const fallbackResp = await bedrock.send(
-          new ConverseCommand({
-            modelId: config.BEDROCK_MODEL_ID,
-            system: [{ text: buildAanyaSystemPrompt() }],
-            messages: conversation,
-            toolConfig: TOOL_CONFIG,
-            inferenceConfig: { maxTokens: 250, temperature: 0.3 },
-          })
-        );
-        const assistantContent = fallbackResp.output?.message?.content || [];
-        conversation.push({ role: "assistant", content: assistantContent });
-        const toolUses = assistantContent.filter((c) => c.toolUse);
-        if (toolUses.length === 0) {
-          finalText = sanitizeSpokenText(
-            assistantContent
-              .filter((c) => c.text)
-              .map((c) => c.text)
-              .join(" ")
-          );
-          if (finalText) await onSentence?.(finalText);
-          break;
-        }
-        const toolResults = [];
-        for (const block of toolUses) {
-          const { toolUseId, name, input } = block.toolUse;
-          await onToolStart?.(name);
-          const result = await executeTool(name, input || {}, session);
-          toolCalls.push({ tool: name, input, result });
-          if (name === "book_appointment" && result.success) booking = result.booking;
-          if (name === "escalate_emergency") escalated = true;
-          toolResults.push({ toolResult: { toolUseId, content: [{ json: result }] } });
-        }
-        conversation.push({ role: "user", content: toolResults });
-        continue;
-      }
-
-      const contentBlocks = [];
-      const activeToolBuffers = new Map();
-      let sentenceBuffer = "";
-      let stepText = "";
-
-      for await (const event of respStream.stream || []) {
-        if (event.contentBlockStart?.start?.toolUse) {
-          const idx = event.contentBlockStart.contentBlockIndex;
-          const { toolUseId, name } = event.contentBlockStart.start.toolUse;
-          activeToolBuffers.set(idx, { toolUseId, name, inputJson: "" });
-          await onToolStart?.(name);
-        } else if (event.contentBlockDelta?.delta?.text) {
-          const deltaText = event.contentBlockDelta.delta.text;
-          stepText += deltaText;
-          sentenceBuffer += deltaText;
-
-          const boundaryMatch = sentenceBuffer.match(/^([\s\S]*?[.!?।])(\s+[\s\S]*)?$/);
-          if (boundaryMatch) {
-            const completeSentence = sanitizeSpokenText(boundaryMatch[1]);
-            sentenceBuffer = boundaryMatch[2] || "";
-            if (completeSentence) {
-              await onSentence?.(completeSentence);
-            }
-          }
-        } else if (event.contentBlockDelta?.delta?.toolUse) {
-          const idx = event.contentBlockDelta.contentBlockIndex;
-          const buf = activeToolBuffers.get(idx);
-          if (buf) {
-            buf.inputJson += event.contentBlockDelta.delta.toolUse.input || "";
-          }
-        } else if (event.contentBlockStop) {
-          const idx = event.contentBlockStop.contentBlockIndex;
-          const buf = activeToolBuffers.get(idx);
-          if (buf) {
-            let parsedInput = {};
-            try {
-              parsedInput = buf.inputJson ? JSON.parse(buf.inputJson) : {};
-            } catch {
-              parsedInput = {};
-            }
-            contentBlocks.push({
-              toolUse: {
-                toolUseId: buf.toolUseId,
-                name: buf.name,
-                input: parsedInput,
-              },
-            });
-            activeToolBuffers.delete(idx);
-          }
-        }
-      }
-
-      if (stepText.trim()) {
-        contentBlocks.unshift({ text: stepText });
-      }
-      if (sentenceBuffer.trim()) {
-        const trailing = sanitizeSpokenText(sentenceBuffer);
-        if (trailing) await onSentence?.(trailing);
-      }
-
-      conversation.push({ role: "assistant", content: contentBlocks });
-
-      const toolUses = contentBlocks.filter((c) => c.toolUse);
-      if (toolUses.length === 0) {
-        finalText = sanitizeSpokenText(stepText);
-        break;
-      }
-
-      const toolResults = [];
-      for (const block of toolUses) {
-        const { toolUseId, name, input } = block.toolUse;
-        const result = await executeTool(name, input || {}, session);
-        toolCalls.push({ tool: name, input, result });
-        if (name === "book_appointment" && result.success) booking = result.booking;
-        if (name === "escalate_emergency") escalated = true;
-        toolResults.push({
-          toolResult: {
-            toolUseId,
-            content: [{ json: result }],
-          },
-        });
-      }
-      conversation.push({ role: "user", content: toolResults });
-    }
-
-    return {
-      reply:
-        finalText ||
-        "I am sorry, could you please repeat that so I can assist you properly?",
-      toolCalls,
-      booking,
-      escalated,
     };
   }
 
@@ -536,6 +276,7 @@ export function createAiService(
     sttMs = 0,
     onToolStart,
     onSentence,
+    cancelSignal,
   }) {
     const sid = sessionId || `CALL-${randomUUID().slice(0, 8).toUpperCase()}`;
     const session = sessions.get(sid);
@@ -548,6 +289,26 @@ export function createAiService(
     session.language = detectedLang;
     session.messages.push({ role: "user", text: cleanMessage });
 
+    if (!session.callStartedLogged) {
+      session.callStartedLogged = true;
+      await clinicService.logCall({
+        callId: session.callId,
+        callerName: session.patientName || "Incoming Caller",
+        callerAge: session.age,
+        phone: session.phone || "Not provided",
+        symptoms: cleanMessage,
+        outcome: "IN_PROGRESS",
+        language: session.language,
+        redFlag: { triggered: false, category: null },
+        transcript: session.messages,
+      });
+      eventBus.emitEvent("call_started", {
+        callId: session.callId,
+        language: session.language,
+        startedAt: session.startedAt,
+      });
+    }
+
     clinicService.upsertActiveCall({
       callId: session.callId,
       callerName: session.patientName || "Caller",
@@ -557,60 +318,94 @@ export function createAiService(
       stage: session.offeredSlots.length ? "slot_selection" : "intake",
     });
 
-    const llmStart = performance.now();
+    const agentStart = performance.now();
+    const guard = safetyGuard(cleanMessage, session.language);
     const triage = detectRedFlags(cleanMessage, session.language);
 
-    if (triage.isEmergency) {
+    // Hard Rule 1: Deterministic safetyGuard BEFORE LLM
+    if (guard.triggered) {
+      const agentMs = Math.max(1, Math.round(performance.now() - agentStart));
       const escalation = await clinicService.escalateEmergency({
         callId: session.callId,
         callerName: session.patientName || "Caller",
         callerAge: session.age,
         phone: session.phone,
         symptoms: cleanMessage,
-        reason: `${triage.category}: ${triage.matchedTriggers.join(", ")}`,
+        reason: `${guard.category}: ${guard.matchedTerm}`,
+        matchedTerm: guard.matchedTerm,
+        category: guard.category,
         language: session.language,
+        timings: { sttMs, agentMs, pollyMs: 0 },
       });
 
-      const reply = triage.reply;
+      const reply = guard.reply;
       session.messages.push({ role: "assistant", text: reply });
-      await clinicService.logCall({
+      void notifySnsEmergency(escalation.log);
+      eventBus.emitEvent("emergency_alert", escalation.log);
+      eventBus.emitEvent("call_ended", {
         callId: session.callId,
-        callerName: session.patientName || "Caller",
-        callerAge: session.age,
-        phone: session.phone,
-        symptoms: cleanMessage,
-        transcript: session.messages,
-        isEmergency: true,
-        language: session.language,
-        summary: `Emergency escalation triggered (${triage.matchedTriggers.join(", ")}).`,
+        outcome: "EMERGENCY",
       });
 
-      const llmMs = Math.max(1, Math.round(performance.now() - llmStart));
       return {
         sessionId: sid,
         provider: config.AI_PROVIDER,
+        agentMode: config.AGENT_MODE,
         language: session.language,
         reply,
         escalated: true,
         emergencyContacts: EMERGENCY_CONTACTS,
-        toolCalls: [{ tool: "escalate_emergency", result: escalation }],
+        toolCalls: [{ tool: "escalateToStaff", result: escalation }],
         safetyCheck: {
           status: "emergency",
-          category: triage.category,
+          triggered: true,
+          category: guard.category,
+          matchedTerm: guard.matchedTerm,
           matchedTriggers: triage.matchedTriggers,
         },
-        telemetry: { sttMs, llmMs, ttsMs: 0 },
+        telemetry: { sttMs, agentMs, llmMs: agentMs, ttsMs: 0, pollyMs: 0 },
       };
     }
 
-    const result =
-      config.AI_PROVIDER === "bedrock"
-        ? await streamBedrockTurn(session, { onToolStart, onSentence })
-        : await handleMockTurn(session, cleanMessage, { onToolStart });
+    let result;
+    if (config.AI_PROVIDER === "bedrock") {
+      const plainTools = createPlainClinicTools(clinicService, session);
+      result = await runAgent({
+        messages: session.messages,
+        tools: plainTools,
+        systemPrompt: buildAanyaSystemPrompt(),
+        onSentence,
+        onToolStart,
+        cancelSignal,
+        bedrockClientFactory,
+      });
+    } else {
+      result = await handleMockTurn(session, cleanMessage, { onToolStart });
+    }
 
-    const llmMs = Math.max(1, Math.round(performance.now() - llmStart));
+    const agentMs = Math.max(1, Math.round(performance.now() - agentStart));
     const cleanReply = sanitizeSpokenText(result.reply);
     session.messages.push({ role: "assistant", text: cleanReply });
+
+    // System-enforced CallLogs outcome (Hard Rule / Phase 5)
+    let systemOutcome = "IN_PROGRESS";
+    if (result.escalated) {
+      systemOutcome = "EMERGENCY";
+    } else if (result.booking?.bookingId) {
+      systemOutcome = "BOOKED";
+    }
+
+    if (result.booking) {
+      const translation = await translateSymptomToEnglish(
+        result.booking.symptomsSummary || session.symptoms,
+        session.language
+      );
+      if (translation.translatedText) {
+        result.booking.translatedSymptoms = translation.translatedText;
+      }
+      void scheduleBookingReminder(result.booking);
+      eventBus.emitEvent("booking_confirmed", result.booking);
+    }
 
     if (result.booking || result.escalated) {
       clinicService.upsertActiveCall({
@@ -620,20 +415,47 @@ export function createAiService(
         status: result.escalated ? "ESCALATED" : "COMPLETED",
         stage: result.escalated ? "escalated" : "booked",
       });
+
+      await clinicService.logCall({
+        callId: session.callId,
+        callerName: session.patientName || result.booking?.patientName || "Caller",
+        callerAge: session.age,
+        phone: session.phone || result.booking?.phone || "Not provided",
+        symptoms: session.symptoms || cleanMessage,
+        summary: result.booking
+          ? `Booked ${result.booking.doctorName} at ${result.booking.displayTime} (${result.booking.bookingId}).`
+          : `Escalated emergency.`,
+        doctorBrief: result.booking?.doctorBrief || "",
+        bookingId: result.booking?.bookingId || null,
+        outcome: systemOutcome,
+        isEmergency: Boolean(result.escalated),
+        redFlag: { triggered: Boolean(result.escalated), category: null },
+        timings: { sttMs, agentMs, pollyMs: 0 },
+        transcript: session.messages,
+        language: session.language,
+      });
+
+      eventBus.emitEvent("call_ended", {
+        callId: session.callId,
+        outcome: systemOutcome,
+      });
     }
 
     return {
       sessionId: sid,
       provider: config.AI_PROVIDER,
+      agentMode: result.adapter || config.AGENT_MODE,
       language: session.language,
       ...result,
       reply: cleanReply,
       safetyCheck: {
         status: result.escalated ? "emergency" : "clear",
+        triggered: Boolean(result.escalated),
         category: result.escalated ? "medical_emergency" : null,
+        matchedTerm: null,
         matchedTriggers: [],
       },
-      telemetry: { sttMs, llmMs, ttsMs: 0 },
+      telemetry: { sttMs, agentMs, llmMs: agentMs, ttsMs: 0, pollyMs: 0 },
     };
   }
 

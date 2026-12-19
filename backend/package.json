@@ -10,6 +10,7 @@
     "db:init": "node src/models/initTables.js",
     "db:seed": "node src/models/seed.js",
     "aws:check": "node scripts/checkAwsServices.js",
+    "audio:generate": "node scripts/generateAudioAssets.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
@@ -18,9 +19,12 @@
     "@aws-sdk/client-polly": "^3.1193.0",
     "@aws-sdk/client-transcribe-streaming": "^3.1193.0",
     "@aws-sdk/lib-dynamodb": "^3.700.0",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@strands-agents/sdk": "^1.29.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "ws": "^8.23.3"
+    "ws": "^8.23.3",
+    "zod": "^4.6.7"
   }
 }

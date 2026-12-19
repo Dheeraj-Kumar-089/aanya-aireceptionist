@@ -1,5 +1,6 @@
 import { clinicService } from "../services/clinicRuntime.js";
 import { eventBus } from "../services/eventBus.js";
+import { config } from "../config/config.js";
 
 export async function getDoctors(_req, res, next) {
   try {
@@ -121,6 +122,22 @@ export async function handleAcknowledgeAlert(req, res, next) {
     const result = await clinicService.acknowledgeAlert(id);
     if (!result.success) return res.status(404).json(result);
     return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function handleInternalReminder(req, res, next) {
+  try {
+    if (
+      config.WEBHOOK_SECRET &&
+      req.headers["x-webhook-secret"] !== config.WEBHOOK_SECRET
+    ) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+    const payload = req.body || {};
+    const event = eventBus.emitEvent("booking_reminder", payload);
+    return res.status(200).json({ success: true, event });
   } catch (err) {
     return next(err);
   }

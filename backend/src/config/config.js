@@ -33,7 +33,18 @@ export const config = {
   AGENT_MODE: (process.env.AGENT_MODE || "converse").trim().toLowerCase(),
   BEDROCK_MODEL_ID: process.env.BEDROCK_MODEL_ID.trim(),
   GUARDRAIL_ID: (process.env.GUARDRAIL_ID || "").trim(),
-  SNS_ALERT_TOPIC_ARN: (process.env.SNS_ALERT_TOPIC_ARN || "").trim(),
+  GUARDRAIL_VERSION: (process.env.GUARDRAIL_VERSION || "1").trim(),
+  AUDIO_S3_BUCKET: (process.env.AUDIO_S3_BUCKET || "").trim(),
+  AUDIO_URLS: {
+    emergency_en: (process.env.EMERGENCY_AUDIO_EN_URL || "").trim(),
+    emergency_hi: (process.env.EMERGENCY_AUDIO_HI_URL || "").trim(),
+    filler_en: (process.env.FILLER_AUDIO_EN_URL || "").trim(),
+    filler_hi: (process.env.FILLER_AUDIO_HI_URL || "").trim(),
+  },
+  SNS_WEBHOOK_URL: (process.env.SNS_WEBHOOK_URL || "").trim(),
+  SCHEDULER_WEBHOOK_URL: (process.env.SCHEDULER_WEBHOOK_URL || "").trim(),
+  TRANSLATE_WEBHOOK_URL: (process.env.TRANSLATE_WEBHOOK_URL || "").trim(),
+  WEBHOOK_SECRET: (process.env.WEBHOOK_SECRET || "").trim(),
   CORS_ORIGINS: (process.env.CORS_ORIGIN || "http://localhost:5173")
     .split(",")
     .map((o) => o.trim())
