@@ -79,23 +79,30 @@ test("Phase 1 skeleton: /health, /api/bookings, /api/demo/book, /api/alerts/:id/
   });
   assert.equal(demoBook2.status, 409);
 
-  // 3. WebSocket /ws/voice?mode=echo proof
+  // 3. WebSocket /ws/voice?mode=echo proof (JSON + plain text ping)
   const echoReply = await new Promise((resolve, reject) => {
     const ws = new WebSocket(`${wsBaseUrl}/ws/voice?mode=echo`);
+    const replies = [];
     ws.on("open", () => {
       ws.send(JSON.stringify({ type: "echo", message: "hello-phase1" }));
+      ws.send("aanya-echo-ping");
     });
     ws.on("message", (raw) => {
       const msg = JSON.parse(raw.toString("utf8"));
       if (msg.type === "echo") {
-        ws.close();
-        resolve(msg);
+        replies.push(msg);
+        if (replies.length === 2) {
+          ws.close();
+          resolve(replies);
+        }
       }
     });
     ws.on("error", reject);
   });
-  assert.equal(echoReply.type, "echo");
-  assert.equal(echoReply.message, "hello-phase1");
+  assert.equal(echoReply[0].type, "echo");
+  assert.equal(echoReply[0].message, "hello-phase1");
+  assert.equal(echoReply[1].type, "echo");
+  assert.equal(echoReply[1].message, "aanya-echo-ping");
 });
 
 test("HTTP API supports English & Hindi booking flows, emergency triage, alert ack, and SSE events", async (t) => {
@@ -220,4 +227,19 @@ test("HTTP API supports English & Hindi booking flows, emergency triage, alert a
   assert.equal(voiceTurn.success, true);
   assert.equal(voiceTurn.escalated, false);
   assert.equal(voiceTurn.safetyCheck.status, "clear");
+  assert.equal(typeof voiceTurn.telemetry.agentMs, "number");
+  assert.equal(typeof voiceTurn.telemetry.pollyMs, "number");
+
+  // 7. CallLogs lifecycle: verify BOOKED and EMERGENCY outcomes are persisted system-side
+  const logsRes = await fetch(`${baseUrl}/api/call-logs`).then((r) => r.json());
+  assert.ok(logsRes.callLogs.some((c) => c.outcome === "BOOKED"));
+  assert.ok(logsRes.callLogs.some((c) => c.outcome === "EMERGENCY"));
+
+  // 8. Internal reminder webhook emits SSE event cleanly
+  const remRes = await fetch(`${baseUrl}/api/reminders/internal`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bookingId: "AANYA-TEST", message: "Reminder 30m before" }),
+  });
+  assert.equal(remRes.status, 200);
 });

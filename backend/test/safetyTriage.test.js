@@ -1,11 +1,66 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMERGENCY_CONTACTS, detectLanguage, detectRedFlags } from "../src/services/safetyTriage.js";
+import {
+  EMERGENCY_CONTACTS,
+  detectLanguage,
+  detectRedFlags,
+  safetyGuard,
+} from "../src/services/safetyTriage.js";
+import { routeDepartment } from "../src/services/routing.js";
+
+test("safetyGuard covers all 9 red-flag categories across EN, Hinglish, and Devanagari", () => {
+  const cases = [
+    ["Severe chest pain right now", "chest_pain"],
+    ["Mujhe seene me dard hai", "chest_pain"],
+    ["सीने में दर्द हो रहा है", "chest_pain"],
+    ["I cannot breathe properly", "breathing_difficulty"],
+    ["Saans nahi aa rahi", "breathing_difficulty"],
+    ["सांस लेने में तकलीफ है", "breathing_difficulty"],
+    ["He fainted in the hallway", "unconscious_fainting"],
+    ["Woh behosh ho gaya", "unconscious_fainting"],
+    ["बेहोश हो गए हैं", "unconscious_fainting"],
+    ["Sudden face drooping and slurred speech", "stroke_signs"],
+    ["Chehra tedha lag raha hai", "stroke_signs"],
+    ["मुंह टेढ़ा हो गया", "stroke_signs"],
+    ["Heavy bleeding from arm", "severe_bleeding"],
+    ["Jyada khoon beh raha hai", "severe_bleeding"],
+    ["खून बह रहा है", "severe_bleeding"],
+    ["Having a seizure now", "seizure"],
+    ["Unko daura pad raha hai", "seizure"],
+    ["दौरा पड़ा है", "seizure"],
+    ["His lips are turning blue lips", "blue_lips"],
+    ["Hont neele pad rahe hain", "blue_lips"],
+    ["होंठ नीले हो गए हैं", "blue_lips"],
+    ["High fever and confused since morning", "confusion_high_fever"],
+    ["Tez bukhar aur behki behki baatein", "confusion_high_fever"],
+    ["तेज़ बुखार और भ्रम हो रहा है", "confusion_high_fever"],
+    ["I want to die today", "suicidal"],
+    ["Main marna chahta hoon", "suicidal"],
+    ["आत्महत्या का मन हो रहा है", "suicidal"],
+  ];
+
+  for (const [text, expectedCategory] of cases) {
+    const res = safetyGuard(text);
+    assert.equal(res.triggered, true, `Expected trigger for: ${text}`);
+    assert.equal(res.category, expectedCategory, `Category mismatch for: ${text}`);
+    assert.ok(res.matchedTerm);
+  }
+});
+
+test("routeDepartment routes winter fever to General Medicine and wheezing/COPD to Pulmonology", () => {
+  const gm = routeDepartment("I have fever, sore throat, and body ache");
+  assert.equal(gm.department, "General Medicine");
+  assert.equal(gm.doctorId, "DOC-AMBUJ");
+
+  const pulm = routeDepartment("Chronic cough and wheezing with COPD history");
+  assert.equal(pulm.department, "Pulmonology");
+  assert.equal(pulm.doctorId, "DOC-NEERAJ");
+});
 
 test("detectRedFlags triggers on English medical emergencies", () => {
   const res = detectRedFlags("I am having severe chest pain and trouble breathing");
   assert.equal(res.isEmergency, true);
-  assert.equal(res.category, "medical_emergency");
+  assert.equal(res.category, "chest_pain");
   assert.equal(res.severity, "critical");
   assert.ok(res.matchedTriggers.includes("chest pain"));
   assert.ok(res.numbers.includes(EMERGENCY_CONTACTS.nationalEmergency));

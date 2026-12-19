@@ -148,3 +148,32 @@ test("disconnect watchdog raises callback alert on mid-call drop and resolves on
   assert.equal(dashAfter.callbackAlerts.length, 0);
   unsub();
 });
+
+test("createPlainClinicTools wraps findSlots, bookSlot, escalateToStaff, and getWinterAdvisory", async () => {
+  const { createPlainClinicTools } = await import("../src/tools/clinicTools.js");
+  const service = createClinicService(createMemoryDao());
+  const sessionCtx = { callId: "CALL-TOOL-1", language: "en-IN" };
+  const tools = createPlainClinicTools(service, sessionCtx);
+
+  const adv = await tools.getWinterAdvisory();
+  assert.equal(adv.success, true);
+  assert.ok(adv.advisories.length >= 3);
+
+  const slotsRes = await tools.findSlots({ symptom: "wheezing and copd", date: "tomorrow" });
+  assert.equal(slotsRes.success, true);
+  if (!slotsRes.clinicClosed && slotsRes.availableSlots.length > 0) {
+    assert.equal(slotsRes.availableSlots[0].department, "Pulmonology");
+    const bookRes = await tools.bookSlot({
+      slotId: slotsRes.availableSlots[0].slotId,
+      patientName: "Tool Tester",
+      phone: "9812345678",
+    });
+    assert.equal(bookRes.success, true);
+    const conflict = await tools.bookSlot({
+      slotId: slotsRes.availableSlots[0].slotId,
+      patientName: "Tool Tester 2",
+    });
+    assert.equal(conflict.success, false);
+    assert.equal(conflict.slotTaken, true);
+  }
+});
