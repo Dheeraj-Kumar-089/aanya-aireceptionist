@@ -1,16 +1,22 @@
-import { createPollyClient } from "../config/db.js";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { SynthesizeSpeechCommand } from "@aws-sdk/client-polly";
+import { config } from "../config/config.js";
+import { createPollyClient } from "../config/db.js";
 import { detectLanguage } from "./safetyTriage.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ASSETS_AUDIO_DIR = path.resolve(__dirname, "../../assets/audio");
 const MAX_CACHE_ENTRIES = 120;
 
 export const PREBUILT_TEXTS = {
   filler_en: "One moment, let me check the doctor's schedule for you.",
   filler_hi: "एक पल रुकिए, मैं डॉक्टर का समय देख रही हूँ।",
   emergency_en:
-    "Please do not wait for a clinic slot. Call 112, 108, or 08448025624 right away.",
+    "This sounds like a medical emergency. Please call 112 or 108 immediately.",
   emergency_hi:
-    "कृपया अपॉइंटमेंट का इंतज़ार न करें। तुरंत 112, 108 या 08448025624 पर कॉल करें।",
+    "यह एक मेडिकल इमरजेंसी हो सकती है। कृपया तुरंत 112 या 108 पर कॉल करें।",
 };
 
 export function createTtsService({ pollyClientFactory = createPollyClient } = {}) {
@@ -34,6 +40,7 @@ export function createTtsService({ pollyClientFactory = createPollyClient } = {}
         provider: "fallback",
         cached: false,
         ttsMs: 0,
+        pollyMs: 0,
         language: language || "en-IN",
       };
     }
@@ -44,12 +51,14 @@ export function createTtsService({ pollyClientFactory = createPollyClient } = {}
 
     const started = performance.now();
     if (cache.has(cacheKey)) {
+      const ms = Math.max(1, Math.round(performance.now() - started));
       return {
         audioBase64: cache.get(cacheKey),
         contentType: "audio/mpeg",
         provider: "polly",
         cached: true,
-        ttsMs: Math.max(1, Math.round(performance.now() - started)),
+        ttsMs: ms,
+        pollyMs: ms,
         language: resolvedLang,
       };
     }
@@ -61,6 +70,7 @@ export function createTtsService({ pollyClientFactory = createPollyClient } = {}
         provider: "fallback",
         cached: false,
         ttsMs: 0,
+        pollyMs: 0,
         language: resolvedLang,
       };
     }
@@ -82,12 +92,14 @@ export function createTtsService({ pollyClientFactory = createPollyClient } = {}
       const audioBase64 = Buffer.from(bytes).toString("base64");
       setCache(cacheKey, audioBase64);
 
+      const ms = Math.max(1, Math.round(performance.now() - started));
       return {
         audioBase64,
         contentType: "audio/mpeg",
         provider: "polly",
         cached: false,
-        ttsMs: Math.max(1, Math.round(performance.now() - started)),
+        ttsMs: ms,
+        pollyMs: ms,
         language: resolvedLang,
       };
     } catch (err) {
@@ -103,12 +115,14 @@ export function createTtsService({ pollyClientFactory = createPollyClient } = {}
       } else {
         console.warn("[tts] Polly synthesis error; falling back to browser TTS:", msg);
       }
+      const ms = Math.max(1, Math.round(performance.now() - started));
       return {
         audioBase64: null,
         contentType: "audio/mpeg",
         provider: "fallback",
         cached: false,
-        ttsMs: Math.max(1, Math.round(performance.now() - started)),
+        ttsMs: ms,
+        pollyMs: ms,
         language: resolvedLang,
       };
     }
@@ -118,7 +132,30 @@ export function createTtsService({ pollyClientFactory = createPollyClient } = {}
     const text = PREBUILT_TEXTS[clipKey];
     if (!text) return null;
     const lang = clipKey.endsWith("_hi") ? "hi-IN" : "en-IN";
-    return synthesizeSpeech({ text, language: lang });
+    const audioUrl = config.AUDIO_URLS?.[clipKey] || null;
+
+    // 1. Check local pre-generated MP3 file (from npm run audio:generate)
+    try {
+      const fileBuf = await fs.readFile(path.join(ASSETS_AUDIO_DIR, `${clipKey}.mp3`));
+      return {
+        audioBase64: fileBuf.toString("base64"),
+        audioUrl,
+        contentType: "audio/mpeg",
+        provider: "prebuilt-file",
+        cached: true,
+        ttsMs: 1,
+        pollyMs: 1,
+        language: lang,
+      };
+    } catch {
+      // Local file not pre-generated; continue to Polly or URL
+    }
+
+    const res = await synthesizeSpeech({ text, language: lang });
+    return {
+      ...res,
+      audioUrl,
+    };
   }
 
   async function warmPrebuiltClips() {

@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { StartStreamTranscriptionCommand } from "@aws-sdk/client-transcribe-streaming";
 import { createTranscribeClient } from "../config/db.js";
-import { EMERGENCY_CONTACTS, detectLanguage, detectRedFlags } from "./safetyTriage.js";
+import {
+  EMERGENCY_CONTACTS,
+  detectLanguage,
+  detectRedFlags,
+  safetyGuard,
+} from "./safetyTriage.js";
+import { eventBus } from "./eventBus.js";
+import { notifySnsEmergency } from "./tier2Hooks.js";
 
 /**
  * Strips a standard 44-byte RIFF/WAV header if present so raw 16 kHz PCM
@@ -14,7 +21,6 @@ export function extractPcmFromAudioBuffer(buffer) {
     buffer.toString("ascii", 0, 4) === "RIFF" &&
     buffer.toString("ascii", 8, 12) === "WAVE"
   ) {
-    // Locate "data" subchunk safely
     const dataIndex = buffer.indexOf(Buffer.from("data", "ascii"), 12);
     if (dataIndex !== -1 && dataIndex + 8 <= buffer.length) {
       return buffer.subarray(dataIndex + 8);
@@ -40,7 +46,7 @@ export function createVoiceService({
   ttsService,
   transcribeClientFactory = createTranscribeClient,
 }) {
-  async function transcribeAudioBuffer(audioBuffer, { language = "auto" } = {}) {
+  async function transcribeAudioBuffer(audioBuffer, { language = "en-IN" } = {}) {
     const pcm = extractPcmFromAudioBuffer(audioBuffer);
     if (pcm.length === 0) {
       return { text: "", language: "en-IN", sttMs: 0, provider: "empty" };
@@ -92,7 +98,7 @@ export function createVoiceService({
     sessionId,
     audioBuffer,
     transcriptOverride,
-    language = "auto",
+    language = "en-IN",
   }) {
     const sid = sessionId || `CALL-${randomUUID().slice(0, 8).toUpperCase()}`;
     let transcript = String(transcriptOverride || "").trim();
@@ -151,6 +157,7 @@ export function createVoiceService({
         ...chatResult.telemetry,
         sttMs,
         ttsMs: tts.ttsMs,
+        pollyMs: tts.pollyMs ?? tts.ttsMs,
       },
     };
   }
@@ -162,12 +169,13 @@ export function createVoiceService({
       `CALL-${randomUUID().slice(0, 8).toUpperCase()}`;
     const wsMode = reqUrl.searchParams.get("mode") || "voice";
     let sessionId = initialSessionId;
-    let language = reqUrl.searchParams.get("language") || "auto";
+    let language = reqUrl.searchParams.get("language") || "en-IN";
     let closed = false;
     let interrupted = false;
     let turnResolved = false;
     let hasUserAudio = false;
     let streamStartedAt = performance.now();
+    let activeAbort = new AbortController();
 
     const audioQueue = [];
     let notifyQueue = null;
@@ -247,46 +255,71 @@ export function createVoiceService({
               const langGuess =
                 language === "auto" ? detectLanguage(text) : detectedLang;
               sendJson({ type: "partial", text, language: langGuess });
+              sendJson({ type: "transcript_partial", text, language: langGuess });
+              eventBus.emitEvent("transcript_partial", {
+                callId: sessionId,
+                text,
+                language: langGuess,
+              });
 
-              // Mid-sentence deterministic emergency interrupt (<100ms)
-              const triage = detectRedFlags(text, langGuess);
-              if (triage.isEmergency) {
+              // Deterministic safetyGuard BEFORE agent on partial transcript
+              const guard = safetyGuard(text, langGuess);
+              if (guard.triggered) {
                 interrupted = true;
                 turnResolved = true;
+                activeAbort.abort();
                 endInput();
 
+                const triage = detectRedFlags(text, langGuess);
+                const sttMs = Math.max(1, Math.round(performance.now() - streamStartedAt));
                 const interruptStart = performance.now();
                 const escalation = await clinicService.escalateEmergency({
                   callId: sessionId,
                   symptoms: text,
-                  reason: `Mid-sentence interrupt (${triage.matchedTriggers.join(", ")})`,
+                  reason: `Mid-sentence interrupt (${guard.category}: ${guard.matchedTerm})`,
+                  matchedTerm: guard.matchedTerm,
+                  category: guard.category,
                   language: langGuess,
+                  timings: { sttMs, agentMs: 0, pollyMs: 0 },
+                });
+
+                void notifySnsEmergency(escalation.log);
+                eventBus.emitEvent("emergency_alert", escalation.log);
+                eventBus.emitEvent("call_ended", {
+                  callId: sessionId,
+                  outcome: "EMERGENCY",
                 });
 
                 const clipKey =
                   langGuess === "hi-IN" ? "emergency_hi" : "emergency_en";
                 const clip = await ttsService.getPrebuiltClip(clipKey);
+                const pollyMs = Math.max(1, Math.round(performance.now() - interruptStart));
 
                 sendJson({
                   type: "interrupt_emergency",
                   sessionId,
                   transcript: text,
                   language: langGuess,
-                  reply: triage.reply,
+                  reply: guard.reply,
                   escalated: true,
                   emergencyContacts: EMERGENCY_CONTACTS,
                   audioBase64: clip?.audioBase64 || null,
+                  audioUrl: clip?.audioUrl || null,
                   audioContentType: "audio/mpeg",
-                  toolCalls: [{ tool: "escalate_emergency", result: escalation }],
+                  toolCalls: [{ tool: "escalateToStaff", result: escalation }],
                   safetyCheck: {
                     status: "emergency",
-                    category: triage.category,
+                    triggered: true,
+                    category: guard.category,
+                    matchedTerm: guard.matchedTerm,
                     matchedTriggers: triage.matchedTriggers,
                   },
                   telemetry: {
-                    sttMs: Math.max(1, Math.round(performance.now() - streamStartedAt)),
+                    sttMs,
+                    agentMs: 0,
                     llmMs: 0,
-                    ttsMs: Math.max(1, Math.round(performance.now() - interruptStart)),
+                    ttsMs: pollyMs,
+                    pollyMs,
                   },
                 });
                 break;
@@ -306,21 +339,45 @@ export function createVoiceService({
             language: detectedLang,
             sttMs,
           });
+          sendJson({
+            type: "transcript_final",
+            text: fullTranscript,
+            language: detectedLang,
+            sttMs,
+          });
 
+          let totalPollyMs = 0;
           const chatResult = await aiService.processChat({
             sessionId,
             message: fullTranscript,
             language: language === "auto" ? detectLanguage(fullTranscript) : detectedLang,
             sttMs,
+            cancelSignal: activeAbort.signal,
             onToolStart: async () => {
               const clipKey =
                 detectedLang === "hi-IN" ? "filler_hi" : "filler_en";
               const filler = await ttsService.getPrebuiltClip(clipKey);
-              if (filler?.audioBase64) {
+              if (filler?.audioBase64 || filler?.audioUrl) {
                 sendJson({
                   type: "filler",
-                  audioBase64: filler.audioBase64,
+                  audioBase64: filler.audioBase64 || null,
+                  audioUrl: filler.audioUrl || null,
                   audioContentType: "audio/mpeg",
+                });
+              }
+            },
+            onSentence: async (sentence) => {
+              const chunkTts = await ttsService.synthesizeSpeech({
+                text: sentence,
+                language: detectedLang,
+              });
+              totalPollyMs += chunkTts.pollyMs ?? chunkTts.ttsMs ?? 0;
+              if (chunkTts.audioBase64) {
+                sendJson({
+                  type: "audio_chunk",
+                  text: sentence,
+                  audioBase64: chunkTts.audioBase64,
+                  audioContentType: chunkTts.contentType,
                 });
               }
             },
@@ -330,6 +387,7 @@ export function createVoiceService({
             text: chatResult.reply,
             language: chatResult.language,
           });
+          const pollyMs = totalPollyMs || tts.pollyMs || tts.ttsMs;
           turnResolved = true;
 
           sendJson({
@@ -342,7 +400,8 @@ export function createVoiceService({
             telemetry: {
               ...chatResult.telemetry,
               sttMs,
-              ttsMs: tts.ttsMs,
+              ttsMs: pollyMs,
+              pollyMs,
             },
           });
         }
@@ -400,12 +459,20 @@ export function createVoiceService({
           turnResolved = true;
         }
       } catch {
-        // Ignore malformed control frame
+        if (wsMode === "echo") {
+          sendJson({
+            type: "echo",
+            message: data.toString("utf8"),
+            sessionId,
+            timestamp: new Date().toISOString(),
+          });
+        }
       }
     });
 
     ws.on("close", async () => {
       closed = true;
+      activeAbort.abort();
       endInput();
       if (hasUserAudio && !turnResolved) {
         await clinicService.markCallDisconnected({

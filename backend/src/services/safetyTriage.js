@@ -7,98 +7,179 @@ export const EMERGENCY_CONTACTS = {
 };
 
 const EMERGENCY_REPLY_EN =
-  "This sounds like an urgent medical emergency—please do not wait for a clinic slot. Call 112, 108, or our 24/7 Emergency helpline 08448025624 immediately, or ask someone nearby to take you to the nearest emergency room.";
+  "This sounds like an urgent medical emergency. Please do not wait for a clinic slot—call 112 or 108 immediately, or ask someone nearby to take you to the nearest emergency room.";
 
 const EMERGENCY_REPLY_HI =
-  "यह एक गंभीर मेडिकल इमरजेंसी हो सकती है—कृपया क्लिनिक स्लॉट का इंतज़ार न करें। तुरंत 112, 108, या हमारे इमरजेंसी नंबर 08448025624 पर कॉल करें, या पास के किसी व्यक्ति से तुरंत नज़दीकी इमरजेंसी में ले जाने को कहें।";
+  "यह एक गंभीर मेडिकल इमरजेंसी हो सकती है। कृपया क्लिनिक स्लॉट का इंतज़ार न करें—तुरंत 112 या 108 पर कॉल करें, या पास के किसी व्यक्ति से तुरंत नज़दीकी इमरजेंसी में ले जाने को कहें।";
 
 const AMBULANCE_REPLY_EN =
-  "I cannot dispatch an ambulance directly from here, so please call 09350538741 or 108 for an ambulance, or 112 for emergency help right away.";
+  "I cannot dispatch an ambulance directly from here, so please call 108, 09350538741, or 112 immediately.";
 
 const AMBULANCE_REPLY_HI =
-  "मैं यहाँ से सीधे एम्बुलेंस नहीं भेज सकती, इसलिए कृपया तुरंत एम्बुलेंस के लिए 09350538741 या 108, या इमरजेंसी मदद के लिए 112 पर कॉल करें।";
+  "मैं यहाँ से सीधे एम्बुलेंस नहीं भेज सकती, कृपया तुरंत एम्बुलेंस के लिए 108 या 09350538741, या इमरजेंसी के लिए 112 पर कॉल करें।";
 
-const MEDICAL_EMERGENCY_PHRASES = [
-  // English cardiac & chest
-  { label: "chest pain", phrase: "chest pain" },
-  { label: "chest pressure", phrase: "chest pressure" },
-  { label: "chest tightness", phrase: "chest tightness" },
-  { label: "crushing chest", phrase: "crushing chest" },
-  { label: "pain in chest", phrase: "pain in chest" },
-  { label: "pain in my chest", phrase: "pain in my chest" },
-  { label: "heart attack", phrase: "heart attack" },
-  // English respiratory
-  { label: "trouble breathing", phrase: "trouble breathing" },
-  { label: "difficulty breathing", phrase: "difficulty breathing" },
-  { label: "shortness of breath", phrase: "shortness of breath" },
-  { label: "can't breathe", phrase: "can't breathe" },
-  { label: "cannot breathe", phrase: "cannot breathe" },
-  { label: "hard to breathe", phrase: "hard to breathe" },
-  { label: "breathless", phrase: "breathless" },
-  { label: "gasping", phrase: "gasping" },
-  { label: "not breathing", phrase: "not breathing" },
-  { label: "stopped breathing", phrase: "stopped breathing" },
-  { label: "isn't breathing", phrase: "isn't breathing" },
-  { label: "is not breathing", phrase: "is not breathing" },
-  { label: "no pulse", phrase: "no pulse" },
-  // English neurological / trauma / bleeding
-  { label: "unconscious", phrase: "unconscious" },
-  { label: "unresponsive", phrase: "unresponsive" },
-  { label: "passed out", phrase: "passed out" },
-  { label: "fainted", phrase: "fainted" },
-  { label: "fainting", phrase: "fainting" },
-  { label: "collapsed", phrase: "collapsed" },
-  { label: "not waking up", phrase: "not waking up" },
-  { label: "seizure", phrase: "seizure" },
-  { label: "convulsion", phrase: "convulsion" },
-  { label: "convulsions", phrase: "convulsions" },
-  { label: "fits", phrase: "fits" },
-  { label: "heavy bleeding", phrase: "heavy bleeding" },
-  { label: "severe bleeding", phrase: "severe bleeding" },
-  { label: "severe blood loss", phrase: "severe blood loss" },
-  { label: "blood loss", phrase: "blood loss" },
-  { label: "won't stop bleeding", phrase: "won't stop bleeding" },
-  { label: "severe weakness", phrase: "severe weakness" },
-  { label: "major accident", phrase: "major accident" },
-  { label: "open fracture", phrase: "open fracture" },
-  { label: "coughing blood", phrase: "coughing blood" },
-  { label: "coughing up blood", phrase: "coughing up blood" },
-  // Hinglish
-  { label: "chest pain (Hinglish)", phrase: "seene me dard" },
-  { label: "chest pain (Hinglish)", phrase: "seene mein dard" },
-  { label: "chest pain (Hinglish)", phrase: "chhati me dard" },
-  { label: "chest pain (Hinglish)", phrase: "chhati mein dard" },
-  { label: "heart attack (Hinglish)", phrase: "dil ka daura" },
-  { label: "difficulty breathing (Hinglish)", phrase: "saans nahi" },
-  { label: "difficulty breathing (Hinglish)", phrase: "saans lene me" },
-  { label: "difficulty breathing (Hinglish)", phrase: "saans lene mein" },
-  { label: "shortness of breath (Hinglish)", phrase: "saans phool", prefix: true },
-  { label: "difficulty breathing (Hinglish)", phrase: "saans atak", prefix: true },
-  { label: "difficulty breathing (Hinglish)", phrase: "dam ghut", prefix: true },
-  { label: "unconscious (Hinglish)", phrase: "behosh" },
-  { label: "unconscious (Hinglish)", phrase: "beosh" },
-  { label: "heavy bleeding (Hinglish)", phrase: "khoon beh", prefix: true },
-  { label: "heavy bleeding (Hinglish)", phrase: "jyada khoon" },
-  { label: "seizure (Hinglish)", phrase: "daura pad", prefix: true },
-  // Devanagari Hindi
-  { label: "chest pain (Hindi)", phrase: "सीने में दर्द", unicode: true },
-  { label: "chest pain (Hindi)", phrase: "छाती में दर्द", unicode: true },
-  { label: "heart attack (Hindi)", phrase: "दिल का दौरा", unicode: true },
-  { label: "difficulty breathing (Hindi)", phrase: "सांस नहीं", unicode: true },
-  { label: "difficulty breathing (Hindi)", phrase: "सांस लेने में तकलीफ", unicode: true },
-  { label: "difficulty breathing (Hindi)", phrase: "सांस लेने में दिक्कत", unicode: true },
-  { label: "shortness of breath (Hindi)", phrase: "सांस फूल", unicode: true },
-  { label: "difficulty breathing (Hindi)", phrase: "दम घुट", unicode: true },
-  { label: "unconscious (Hindi)", phrase: "बेहोश", unicode: true },
-  { label: "heavy bleeding (Hindi)", phrase: "खून बह", unicode: true },
-  { label: "seizure (Hindi)", phrase: "दौरा", unicode: true },
+const SUICIDAL_REPLY_EN =
+  "Your safety matters right now. Please call 112 or India's Tele-MANAS helpline 14416 immediately, or reach out to someone beside you.";
+
+const SUICIDAL_REPLY_HI =
+  "अभी आपकी सुरक्षा सबसे ज़रूरी है। कृपया तुरंत 112 या टेली-मानस हेल्पलाइन 14416 पर कॉल करें, या पास मौजूद किसी अपने से तुरंत बात करें।";
+
+/**
+ * 9 deterministic red-flag categories across English, Hinglish, and Devanagari.
+ */
+const RED_FLAG_RULES = [
+  // 1. Chest pain / cardiac
+  { category: "chest_pain", phrase: "chest pain" },
+  { category: "chest_pain", phrase: "chest pressure" },
+  { category: "chest_pain", phrase: "chest tightness" },
+  { category: "chest_pain", phrase: "crushing chest" },
+  { category: "chest_pain", phrase: "pain in chest" },
+  { category: "chest_pain", phrase: "pain in my chest" },
+  { category: "chest_pain", phrase: "heart attack" },
+  { category: "chest_pain", phrase: "seene me dard" },
+  { category: "chest_pain", phrase: "seene mein dard" },
+  { category: "chest_pain", phrase: "chhati me dard" },
+  { category: "chest_pain", phrase: "chhati mein dard" },
+  { category: "chest_pain", phrase: "dil ka daura" },
+  { category: "chest_pain", phrase: "सीने में दर्द", unicode: true },
+  { category: "chest_pain", phrase: "छाती में दर्द", unicode: true },
+  { category: "chest_pain", phrase: "दिल का दौरा", unicode: true },
+
+  // 2. Difficulty breathing / cannot breathe
+  { category: "breathing_difficulty", phrase: "trouble breathing" },
+  { category: "breathing_difficulty", phrase: "difficulty breathing" },
+  { category: "breathing_difficulty", phrase: "shortness of breath" },
+  { category: "breathing_difficulty", phrase: "can't breathe" },
+  { category: "breathing_difficulty", phrase: "cannot breathe" },
+  { category: "breathing_difficulty", phrase: "hard to breathe" },
+  { category: "breathing_difficulty", phrase: "breathless" },
+  { category: "breathing_difficulty", phrase: "gasping" },
+  { category: "breathing_difficulty", phrase: "not breathing" },
+  { category: "breathing_difficulty", phrase: "stopped breathing" },
+  { category: "breathing_difficulty", phrase: "isn't breathing" },
+  { category: "breathing_difficulty", phrase: "is not breathing" },
+  { category: "breathing_difficulty", phrase: "no pulse" },
+  { category: "breathing_difficulty", phrase: "saans nahi" },
+  { category: "breathing_difficulty", phrase: "saans lene me" },
+  { category: "breathing_difficulty", phrase: "saans lene mein" },
+  { category: "breathing_difficulty", phrase: "saans phool", prefix: true },
+  { category: "breathing_difficulty", phrase: "saans atak", prefix: true },
+  { category: "breathing_difficulty", phrase: "dam ghut", prefix: true },
+  { category: "breathing_difficulty", phrase: "सांस नहीं", unicode: true },
+  { category: "breathing_difficulty", phrase: "सांस लेने में तकलीफ", unicode: true },
+  { category: "breathing_difficulty", phrase: "सांस लेने में दिक्कत", unicode: true },
+  { category: "breathing_difficulty", phrase: "सांस फूल", unicode: true },
+  { category: "breathing_difficulty", phrase: "दम घुट", unicode: true },
+
+  // 3. Fainting / unconscious
+  { category: "unconscious_fainting", phrase: "unconscious" },
+  { category: "unconscious_fainting", phrase: "unresponsive" },
+  { category: "unconscious_fainting", phrase: "passed out" },
+  { category: "unconscious_fainting", phrase: "fainted" },
+  { category: "unconscious_fainting", phrase: "fainting" },
+  { category: "unconscious_fainting", phrase: "collapsed" },
+  { category: "unconscious_fainting", phrase: "not waking up" },
+  { category: "unconscious_fainting", phrase: "behosh" },
+  { category: "unconscious_fainting", phrase: "beosh" },
+  { category: "unconscious_fainting", phrase: "चक्कर खाकर गिर", unicode: true },
+  { category: "unconscious_fainting", phrase: "बेहोश", unicode: true },
+
+  // 4. Stroke signs
+  { category: "stroke_signs", phrase: "face drooping" },
+  { category: "stroke_signs", phrase: "facial droop" },
+  { category: "stroke_signs", phrase: "slurred speech" },
+  { category: "stroke_signs", phrase: "cannot speak clearly" },
+  { category: "stroke_signs", phrase: "one-sided weakness" },
+  { category: "stroke_signs", phrase: "one side weakness" },
+  { category: "stroke_signs", phrase: "arm numbness" },
+  { category: "stroke_signs", phrase: "chehra tedha" },
+  { category: "stroke_signs", phrase: "muh tedha" },
+  { category: "stroke_signs", phrase: "bolne me dikkat" },
+  { category: "stroke_signs", phrase: "bolne mein dikkat" },
+  { category: "stroke_signs", phrase: "ek taraf kamzori" },
+  { category: "stroke_signs", phrase: "मुंह टेढ़ा", unicode: true },
+  { category: "stroke_signs", phrase: "चेहरा टेढ़ा", unicode: true },
+  { category: "stroke_signs", phrase: "बोलने में दिक्कत", unicode: true },
+  { category: "stroke_signs", phrase: "एक तरफ कमजोरी", unicode: true },
+  { category: "stroke_signs", phrase: "लकवा", unicode: true },
+
+  // 5. Severe bleeding
+  { category: "severe_bleeding", phrase: "heavy bleeding" },
+  { category: "severe_bleeding", phrase: "severe bleeding" },
+  { category: "severe_bleeding", phrase: "severe blood loss" },
+  { category: "severe_bleeding", phrase: "blood loss" },
+  { category: "severe_bleeding", phrase: "won't stop bleeding" },
+  { category: "severe_bleeding", phrase: "coughing blood" },
+  { category: "severe_bleeding", phrase: "coughing up blood" },
+  { category: "severe_bleeding", phrase: "major accident" },
+  { category: "severe_bleeding", phrase: "open fracture" },
+  { category: "severe_bleeding", phrase: "khoon beh", prefix: true },
+  { category: "severe_bleeding", phrase: "jyada khoon" },
+  { category: "severe_bleeding", phrase: "khoon ki ulti" },
+  { category: "severe_bleeding", phrase: "खून बह", unicode: true },
+  { category: "severe_bleeding", phrase: "ज्यादा खून", unicode: true },
+  { category: "severe_bleeding", phrase: "खून की उल्टी", unicode: true },
+
+  // 6. Seizure
+  { category: "seizure", phrase: "seizure" },
+  { category: "seizure", phrase: "seizures" },
+  { category: "seizure", phrase: "convulsion" },
+  { category: "seizure", phrase: "convulsions" },
+  { category: "seizure", phrase: "fits" },
+  { category: "seizure", phrase: "daura pad", prefix: true },
+  { category: "seizure", phrase: "mirgi" },
+  { category: "seizure", phrase: "दौरा", unicode: true },
+  { category: "seizure", phrase: "मिर्गी", unicode: true },
+
+  // 7. Blue lips
+  { category: "blue_lips", phrase: "blue lips" },
+  { category: "blue_lips", phrase: "bluish lips" },
+  { category: "blue_lips", phrase: "lips turning blue" },
+  { category: "blue_lips", phrase: "cyanosis" },
+  { category: "blue_lips", phrase: "hont neele" },
+  { category: "blue_lips", phrase: "honth neele" },
+  { category: "blue_lips", phrase: "नीले होंठ", unicode: true },
+  { category: "blue_lips", phrase: "होंठ नीले", unicode: true },
+
+  // 8. Confusion with high fever
+  { category: "confusion_high_fever", phrase: "confusion with high fever" },
+  { category: "confusion_high_fever", phrase: "high fever and confused" },
+  { category: "confusion_high_fever", phrase: "high fever with confusion" },
+  { category: "confusion_high_fever", phrase: "delirium" },
+  { category: "confusion_high_fever", phrase: "behki behki" },
+  { category: "confusion_high_fever", phrase: "tez bukhar aur hosh nahi" },
+  { category: "confusion_high_fever", phrase: "तेज़ बुखार और भ्रम", unicode: true },
+  { category: "confusion_high_fever", phrase: "तेज बुखार और होश नहीं", unicode: true },
+  { category: "confusion_high_fever", phrase: "बहकी बहकी", unicode: true },
+
+  // 9. Suicidal statements
+  { category: "suicidal", phrase: "suicidal" },
+  { category: "suicidal", phrase: "kill myself" },
+  { category: "suicidal", phrase: "want to die" },
+  { category: "suicidal", phrase: "end my life" },
+  { category: "suicidal", phrase: "harm myself" },
+  { category: "suicidal", phrase: "khudkushi" },
+  { category: "suicidal", phrase: "marna chahta" },
+  { category: "suicidal", phrase: "marna chahti" },
+  { category: "suicidal", phrase: "आत्महत्या", unicode: true },
+  { category: "suicidal", phrase: "खुदकुशी", unicode: true },
+  { category: "suicidal", phrase: "मरना चाहता", unicode: true },
+  { category: "suicidal", phrase: "मरना चाहती", unicode: true },
 ];
 
-const AMBULANCE_PHRASES = [
-  { label: "ambulance", phrase: "ambulance" },
-  { label: "medical transport", phrase: "medical transport" },
-  { label: "ambulance (Hinglish)", phrase: "ambulance bhejo" },
-  { label: "ambulance (Hindi)", phrase: "एम्बुलेंस", unicode: true },
+const COMPOUND_HIGH_FEVER_CONFUSION = [
+  {
+    a: /\b(high fever|103|104|105|tez bukhar)\b|तेज़ बुखार|तेज बुखार/i,
+    b: /\b(confused|confusion|disoriented|delirious|hallucinat|hosh nahi)\b|भ्रम|होश नहीं|बेसुध/i,
+    term: "high fever with confusion",
+  },
+];
+
+const AMBULANCE_RULES = [
+  { category: "ambulance_request", phrase: "ambulance" },
+  { category: "ambulance_request", phrase: "medical transport" },
+  { category: "ambulance_request", phrase: "ambulance bhejo" },
+  { category: "ambulance_request", phrase: "एम्बुलेंस", unicode: true },
 ];
 
 const PRE_NEGATION_PATTERN =
@@ -110,21 +191,26 @@ const POST_HINDI_NEGATION_PATTERN =
 const CLAUSE_SPLIT_REGEX = /[,.;!?।]|\b(?:but|however|lekin|par|magar)\b|लेकिन|पर|मगर/i;
 
 const HINDI_CUES_REGEX =
-  /[\u0900-\u097F]|\b(?:namaste|bukhar|khansi|zukam|jukam|dard|saans|seene|chhati|behosh|mera|mujhe|umar|saal|haan|nahi|theek|aaj|kal|subah|shaam|madad|jaldi|doctor se|milna|karna|kar do|kijiye)\b/i;
+  /[\u0900-\u097F]|\b(?:namaste|bukhar|khansi|zukam|jukam|dard|saans|seene|chhati|behosh|mera|mujhe|umar|saal|haan|nahi|theek|aaj|kal|subah|shaam|madad|jaldi|doctor se|milna|karna|kar do|kijiye|hont|honth|daura|khoon|khudkushi)\b/i;
+
+export function normalizeText(text = "") {
+  return String(text || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
 
 export function detectLanguage(text = "") {
   return HINDI_CUES_REGEX.test(String(text || "")) ? "hi-IN" : "en-IN";
 }
 
 function isNegated(text, matchIndex, matchLength) {
-  const before = text.slice(Math.max(0, matchIndex - 50), matchIndex);
+  const before = text.slice(Math.max(0, matchIndex - 55), matchIndex);
   const beforeClause = before.split(CLAUSE_SPLIT_REGEX).pop() || "";
   if (PRE_NEGATION_PATTERN.test(beforeClause)) {
     return true;
   }
 
-  // Handle Hindi/Hinglish SOV negation where "nahi/नहीं" follows the symptom in the same clause,
-  // e.g., "Seene me dard nahi hai, bas bukhar hai".
   const after = text.slice(
     matchIndex + matchLength,
     Math.min(text.length, matchIndex + matchLength + 30)
@@ -145,89 +231,152 @@ function buildPhraseRegex(entry) {
 }
 
 function findUnnegatedMatches(normalizedText, entries) {
-  const matchedLabels = [];
-  const seenLabels = new Set();
+  const matches = [];
+  const seenCategories = new Set();
 
   for (const entry of entries) {
     const regex = buildPhraseRegex(entry);
     let match;
     while ((match = regex.exec(normalizedText)) !== null) {
       if (!isNegated(normalizedText, match.index, match[0].length)) {
-        if (!seenLabels.has(entry.label)) {
-          seenLabels.add(entry.label);
-          matchedLabels.push(entry.label);
+        if (!seenCategories.has(entry.category)) {
+          seenCategories.add(entry.category);
+          matches.push({ category: entry.category, matchedTerm: entry.phrase });
         }
         break;
       }
     }
   }
 
-  return matchedLabels;
+  return matches;
 }
 
 /**
- * Deterministic safety check with clause-level negation detection across
- * English, Hinglish, and Devanagari Hindi so medical red flags always trigger
- * emergency escalation regardless of LLM output.
+ * Pure deterministic safety guard (Phase 3):
+ * Runs BEFORE any LLM on partial or final transcripts.
  */
-export function detectRedFlags(text = "", preferredLanguage) {
-  const raw = String(text || "").trim();
-  const normalized = raw.toLowerCase();
-  const language = preferredLanguage || detectLanguage(raw);
+export function safetyGuard(text = "", languageHint) {
+  const normalized = normalizeText(text);
+  const language =
+    languageHint && languageHint !== "auto" ? languageHint : detectLanguage(normalized);
 
   if (!normalized) {
     return {
-      isEmergency: false,
+      triggered: false,
       category: null,
-      severity: "none",
+      matchedTerm: null,
       matchedTriggers: [],
-      numbers: [],
+      language,
       reply: null,
-      language,
     };
   }
 
-  const medicalMatches = findUnnegatedMatches(normalized, MEDICAL_EMERGENCY_PHRASES);
+  const medicalMatches = findUnnegatedMatches(normalized, RED_FLAG_RULES);
+
+  if (medicalMatches.length === 0) {
+    // Check compound high fever + confusion in the same message (unless negated)
+    for (const rule of COMPOUND_HIGH_FEVER_CONFUSION) {
+      const mA = rule.a.exec(normalized);
+      const mB = rule.b.exec(normalized);
+      if (
+        mA &&
+        mB &&
+        !isNegated(normalized, mA.index, mA[0].length) &&
+        !isNegated(normalized, mB.index, mB[0].length)
+      ) {
+        medicalMatches.push({
+          category: "confusion_high_fever",
+          matchedTerm: rule.term,
+        });
+        break;
+      }
+    }
+  }
+
   if (medicalMatches.length > 0) {
+    const primary = medicalMatches[0];
+    const reply =
+      primary.category === "suicidal"
+        ? language === "hi-IN"
+          ? SUICIDAL_REPLY_HI
+          : SUICIDAL_REPLY_EN
+        : language === "hi-IN"
+        ? EMERGENCY_REPLY_HI
+        : EMERGENCY_REPLY_EN;
+
     return {
-      isEmergency: true,
-      category: "medical_emergency",
-      severity: "critical",
-      matchedTriggers: medicalMatches,
-      numbers: [
-        EMERGENCY_CONTACTS.nationalEmergency,
-        EMERGENCY_CONTACTS.nationalAmbulance,
-        EMERGENCY_CONTACTS.emergencyHelpline,
-      ],
-      reply: language === "hi-IN" ? EMERGENCY_REPLY_HI : EMERGENCY_REPLY_EN,
+      triggered: true,
+      category: primary.category,
+      matchedTerm: primary.matchedTerm,
+      matchedTriggers: medicalMatches.map((m) => m.matchedTerm),
       language,
+      reply,
     };
   }
 
-  const ambulanceMatches = findUnnegatedMatches(normalized, AMBULANCE_PHRASES);
+  const ambulanceMatches = findUnnegatedMatches(normalized, AMBULANCE_RULES);
   if (ambulanceMatches.length > 0) {
     return {
-      isEmergency: true,
+      triggered: true,
       category: "ambulance_request",
-      severity: "critical",
-      matchedTriggers: ambulanceMatches,
-      numbers: [
-        EMERGENCY_CONTACTS.ambulanceDispatch,
-        EMERGENCY_CONTACTS.nationalAmbulance,
-        EMERGENCY_CONTACTS.nationalEmergency,
-      ],
-      reply: language === "hi-IN" ? AMBULANCE_REPLY_HI : AMBULANCE_REPLY_EN,
+      matchedTerm: ambulanceMatches[0].matchedTerm,
+      matchedTriggers: ambulanceMatches.map((m) => m.matchedTerm),
       language,
+      reply: language === "hi-IN" ? AMBULANCE_REPLY_HI : AMBULANCE_REPLY_EN,
     };
   }
 
   return {
-    isEmergency: false,
+    triggered: false,
     category: null,
-    severity: "none",
+    matchedTerm: null,
     matchedTriggers: [],
-    numbers: [],
-    reply: null,
     language,
+    reply: null,
+  };
+}
+
+/**
+ * Backward-compatible alias for existing callers/tests.
+ */
+export function detectRedFlags(text = "", preferredLanguage) {
+  const guard = safetyGuard(text, preferredLanguage);
+  if (!guard.triggered) {
+    return {
+      isEmergency: false,
+      category: null,
+      severity: "none",
+      matchedTerm: null,
+      matchedTriggers: [],
+      numbers: [],
+      reply: null,
+      language: guard.language,
+    };
+  }
+
+  const numbers =
+    guard.category === "suicidal"
+      ? [EMERGENCY_CONTACTS.nationalEmergency, "14416"]
+      : guard.category === "ambulance_request"
+      ? [
+          EMERGENCY_CONTACTS.nationalAmbulance,
+          EMERGENCY_CONTACTS.ambulanceDispatch,
+          EMERGENCY_CONTACTS.nationalEmergency,
+        ]
+      : [
+          EMERGENCY_CONTACTS.nationalEmergency,
+          EMERGENCY_CONTACTS.nationalAmbulance,
+          EMERGENCY_CONTACTS.emergencyHelpline,
+        ];
+
+  return {
+    isEmergency: true,
+    category: guard.category,
+    severity: "critical",
+    matchedTerm: guard.matchedTerm,
+    matchedTriggers: guard.matchedTriggers,
+    numbers,
+    reply: guard.reply,
+    language: guard.language,
   };
 }
