@@ -153,7 +153,7 @@ export function AnayaReceptionistPanel({
     null
   );
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const isLocked = Boolean(emergencyInfo);
 
   const applyTurnResponse = useCallback(
@@ -264,6 +264,7 @@ export function AnayaReceptionistPanel({
     onError: handleVoiceError,
     enableVad: true,
     autoRestartOnBargeIn: !isLocked && !isMuted,
+    autoContinueAfterReply: !isLocked && !isMuted,
     silenceMs: 1000,
   });
 
@@ -301,7 +302,7 @@ export function AnayaReceptionistPanel({
         const escalated = applyTurnResponse(res);
 
         if (escalated) {
-          stopListening();
+          stopListening({ endConversation: true });
           if (!isMuted) {
             const replyLang = res.language || effectiveLang;
             if (res.audioBase64 || res.audioUrl) {
@@ -365,7 +366,12 @@ export function AnayaReceptionistPanel({
   }, [emergencyInfo, handleSend]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: "smooth",
+    });
   }, [messages, isBusy, partialTranscript]);
 
   const handleToggleMic = useCallback(() => {
@@ -378,7 +384,7 @@ export function AnayaReceptionistPanel({
     }
     if (isSending) return;
     if (isListening) {
-      void stopListening();
+      void stopListening({ endConversation: true });
       return;
     }
     stopSpeaking();
@@ -411,7 +417,7 @@ export function AnayaReceptionistPanel({
 
   const handleReset = useCallback(() => {
     cancelProcessing();
-    stopListening();
+    stopListening({ endConversation: true });
     stopSpeaking();
     if (sessionId) {
       void endCallSession(sessionId);
@@ -717,7 +723,10 @@ export function AnayaReceptionistPanel({
       </AnimatePresence>
 
       {/* Transcript / Messages Area */}
-      <div className="flex-1 space-y-3 overflow-y-auto bg-[#F8FBF9] p-4">
+      <div
+        ref={messagesContainerRef}
+        className="flex-1 space-y-3 overflow-y-auto overscroll-contain bg-[#F8FBF9] p-4"
+      >
         <AnimatePresence initial={false}>
           {messages.map((msg, idx) => {
             const isLast = idx === messages.length - 1;
@@ -909,8 +918,6 @@ export function AnayaReceptionistPanel({
             </GsapStaggerGroup>
           </div>
         )}
-
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Error Strip */}
@@ -1030,7 +1037,7 @@ export function AnayaReceptionistPanel({
         </form>
 
         <p className="text-[11px] text-[#64748B]">
-          Tap the mic, speak in English or हिन्दी, and pause ~1s when finished.
+          Tap the mic once for a continuous conversation — pause ~1s after speaking, and Aanya replies and listens again automatically.
         </p>
       </div>
     </div>

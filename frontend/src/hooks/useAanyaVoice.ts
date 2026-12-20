@@ -41,6 +41,7 @@ interface UseAanyaVoiceOptions {
   onError: (message: string) => void;
   enableVad?: boolean;
   autoRestartOnBargeIn?: boolean;
+  autoContinueAfterReply?: boolean;
   silenceMs?: number;
 }
 
@@ -87,6 +88,7 @@ export function useAanyaVoice({
   onError,
   enableVad = true,
   autoRestartOnBargeIn = true,
+  autoContinueAfterReply = false,
   silenceMs = 1000,
 }: UseAanyaVoiceOptions) {
   const [isListening, setIsListening] = useState(false);
@@ -123,9 +125,12 @@ export function useAanyaVoice({
   const partialTranscriptRef = useRef("");
   const prevLanguageRef = useRef<VoiceLanguage>(language);
   const autoRestartOnBargeInRef = useRef(autoRestartOnBargeIn);
+  const autoContinueAfterReplyRef = useRef(autoContinueAfterReply);
+  const continuousTurnActiveRef = useRef(false);
+  const autoRestartTimerRef = useRef<number | null>(null);
   const voiceModeRef = useRef<VoicePipelineMode>("aws-ws");
   const startListeningRef = useRef<() => Promise<void>>(async () => {});
-  const stopListeningRef = useRef<() => Promise<void>>(async () => {});
+  const stopListeningRef = useRef<(options?: { endConversation?: boolean }) => Promise<void>>(async () => {});
 
   useEffect(() => {
     partialTranscriptRef.current = partialTranscript;
@@ -134,6 +139,49 @@ export function useAanyaVoice({
   useEffect(() => {
     autoRestartOnBargeInRef.current = autoRestartOnBargeIn;
   }, [autoRestartOnBargeIn]);
+
+  useEffect(() => {
+    autoContinueAfterReplyRef.current = autoContinueAfterReply;
+    if (!autoContinueAfterReply && autoRestartTimerRef.current !== null) {
+      window.clearTimeout(autoRestartTimerRef.current);
+      autoRestartTimerRef.current = null;
+    }
+  }, [autoContinueAfterReply]);
+
+  const clearAutoRestartTimer = useCallback(() => {
+    if (autoRestartTimerRef.current !== null) {
+      window.clearTimeout(autoRestartTimerRef.current);
+      autoRestartTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoRestart = useCallback(() => {
+    clearAutoRestartTimer();
+    if (
+      !autoContinueAfterReplyRef.current ||
+      !continuousTurnActiveRef.current ||
+      isListeningRef.current ||
+      isSpeakingRef.current ||
+      (typeof document !== "undefined" &&
+        (document.hidden || !document.hasFocus()))
+    ) {
+      return;
+    }
+    autoRestartTimerRef.current = window.setTimeout(() => {
+      autoRestartTimerRef.current = null;
+      if (
+        !autoContinueAfterReplyRef.current ||
+        !continuousTurnActiveRef.current ||
+        isListeningRef.current ||
+        isSpeakingRef.current ||
+        (typeof document !== "undefined" &&
+          (document.hidden || !document.hasFocus()))
+      ) {
+        return;
+      }
+      void startListeningRef.current();
+    }, 350);
+  }, [clearAutoRestartTimer]);
 
   const stopBargeInMonitor = useCallback(() => {
     bargeInGenRef.current += 1;
@@ -303,6 +351,9 @@ export function useAanyaVoice({
         stopBargeInMonitor();
         isSpeakingRef.current = false;
         setIsSpeaking(false);
+        if (allowBargeIn) {
+          scheduleAutoRestart();
+        }
       };
       utterance.onerror = () => {
         if (utteranceGenRef.current !== myUtteranceGen) return;
@@ -312,7 +363,13 @@ export function useAanyaVoice({
       };
       window.speechSynthesis.speak(utterance);
     },
-    [language, startBargeInMonitor, stopBargeInMonitor, voiceOutputEnabled]
+    [
+      language,
+      scheduleAutoRestart,
+      startBargeInMonitor,
+      stopBargeInMonitor,
+      voiceOutputEnabled,
+    ]
   );
 
   const playReplyAudio = useCallback(
@@ -402,6 +459,9 @@ export function useAanyaVoice({
         audio.onended = () => {
           if (audioElRef.current !== audio) return;
           stopSpeaking();
+          if (allowBargeIn) {
+            scheduleAutoRestart();
+          }
         };
         audio.onerror = () => {
           if (audioElRef.current !== audio) return;
@@ -422,7 +482,13 @@ export function useAanyaVoice({
         }
       }
     },
-    [speakWithBrowserFallback, startBargeInMonitor, stopSpeaking, voiceOutputEnabled]
+    [
+      scheduleAutoRestart,
+      speakWithBrowserFallback,
+      startBargeInMonitor,
+      stopSpeaking,
+      voiceOutputEnabled,
+    ]
   );
 
   const cleanupCapture = useCallback(() => {
@@ -464,6 +530,8 @@ export function useAanyaVoice({
 
   const cancelProcessing = useCallback(() => {
     listenGenRef.current += 1;
+    continuousTurnActiveRef.current = false;
+    clearAutoRestartTimer();
     clearProcessingTimer();
     isListeningRef.current = false;
     setIsListening(false);
@@ -488,7 +556,7 @@ export function useAanyaVoice({
     }
     closeActiveSocket();
     setIsProcessing(false);
-  }, [cleanupCapture, clearProcessingTimer, closeActiveSocket, stopSpeaking]);
+  }, [cleanupCapture, clearAutoRestartTimer, clearProcessingTimer, closeActiveSocket, stopSpeaking]);
 
   const startBrowserSpeechFallback = useCallback(() => {
     type SpeechRecCtor = new () => {
@@ -567,8 +635,12 @@ export function useAanyaVoice({
     recognition.start();
   }, [language, onError, onTranscriptFallback]);
 
-  const stopListening = useCallback(async () => {
+  const stopListening = useCallback(async (options?: { endConversation?: boolean }) => {
     listenGenRef.current += 1;
+    clearAutoRestartTimer();
+    if (options?.endConversation) {
+      continuousTurnActiveRef.current = false;
+    }
     isListeningRef.current = false;
     setIsListening(false);
 
@@ -609,6 +681,9 @@ export function useAanyaVoice({
           return;
         }
         if (res.reply || res.escalated) {
+          if (res.escalated) {
+            continuousTurnActiveRef.current = false;
+          }
           playReplyAudio(res.audioBase64, res.reply, res.language, {
             audioUrl: res.audioUrl,
             allowBargeIn: !res.escalated,
@@ -624,6 +699,7 @@ export function useAanyaVoice({
     }
   }, [
     cleanupCapture,
+    clearAutoRestartTimer,
     clearProcessingTimer,
     closeActiveSocket,
     language,
@@ -635,6 +711,8 @@ export function useAanyaVoice({
   ]);
 
   const startListening = useCallback(async () => {
+    clearAutoRestartTimer();
+    continuousTurnActiveRef.current = true;
     stopSpeaking();
     closeActiveSocket();
     clearProcessingTimer();
@@ -763,6 +841,8 @@ export function useAanyaVoice({
               });
             }
           } else if (msg.type === "interrupt_emergency") {
+            clearAutoRestartTimer();
+            continuousTurnActiveRef.current = false;
             isListeningRef.current = false;
             setIsListening(false);
             setIsProcessing(false);
@@ -789,6 +869,8 @@ export function useAanyaVoice({
             });
             onVoiceTurnResult(msg);
           } else if (msg.type === "no_speech") {
+            clearAutoRestartTimer();
+            continuousTurnActiveRef.current = false;
             clearProcessingTimer();
             isListeningRef.current = false;
             setIsListening(false);
@@ -798,6 +880,8 @@ export function useAanyaVoice({
             closeActiveSocket();
             onError("Didn't catch that. Tap to talk again.");
           } else if (msg.type === "turn_error") {
+            clearAutoRestartTimer();
+            continuousTurnActiveRef.current = false;
             clearProcessingTimer();
             isListeningRef.current = false;
             setIsListening(false);
@@ -807,6 +891,8 @@ export function useAanyaVoice({
             closeActiveSocket();
             onError(msg.message || "Could not finish your request. Please try again.");
           } else if (msg.type === "cancelled") {
+            clearAutoRestartTimer();
+            continuousTurnActiveRef.current = false;
             clearProcessingTimer();
             isListeningRef.current = false;
             setIsListening(false);
@@ -849,6 +935,7 @@ export function useAanyaVoice({
     }
   }, [
     cleanupCapture,
+    clearAutoRestartTimer,
     clearProcessingTimer,
     closeActiveSocket,
     enableVad,
@@ -898,6 +985,8 @@ export function useAanyaVoice({
   // Immediately stop listening / barge-in mic when user switches tab or app window (e.g. WhatsApp)
   useEffect(() => {
     const pauseMicForBackground = () => {
+      clearAutoRestartTimer();
+      continuousTurnActiveRef.current = false;
       if (isListeningRef.current) {
         listenGenRef.current += 1;
         isListeningRef.current = false;
@@ -939,10 +1028,12 @@ export function useAanyaVoice({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", onWindowBlur);
     };
-  }, [cleanupCapture, closeActiveSocket, stopBargeInMonitor]);
+  }, [cleanupCapture, clearAutoRestartTimer, closeActiveSocket, stopBargeInMonitor]);
 
   useEffect(() => {
     return () => {
+      clearAutoRestartTimer();
+      continuousTurnActiveRef.current = false;
       clearProcessingTimer();
       stopSpeaking();
       cleanupCapture();
@@ -952,7 +1043,7 @@ export function useAanyaVoice({
       }
       closeActiveSocket();
     };
-  }, [cleanupCapture, clearProcessingTimer, closeActiveSocket, stopSpeaking]);
+  }, [cleanupCapture, clearAutoRestartTimer, clearProcessingTimer, closeActiveSocket, stopSpeaking]);
 
   return {
     isListening,
