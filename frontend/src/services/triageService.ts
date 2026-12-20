@@ -116,6 +116,46 @@ export async function createBooking(payload: {
   });
 }
 
+/** Cancel a confirmed booking and release its slot. */
+export async function cancelBooking(
+  bookingId: string,
+  reason = "Cancelled from Staff Dashboard"
+): Promise<{ success: boolean; booking?: Booking; releasedSlotId?: string; error?: string }> {
+  return apiRequest(`/api/bookings/${encodeURIComponent(bookingId)}/cancel`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+/** Reschedule a confirmed booking to a new open slot. */
+export async function rescheduleBooking(
+  bookingId: string,
+  payload: {
+    newSlotId?: string;
+    doctorId?: string;
+    doctorName?: string;
+    slotTime?: string;
+    displayTime?: string;
+    date?: string;
+    reason?: string;
+  }
+): Promise<{
+  success: boolean;
+  booking?: Booking;
+  oldSlotId?: string;
+  newSlotId?: string;
+  alternatives?: ClinicSlot[];
+  error?: string;
+}> {
+  return apiRequest(
+    `/api/bookings/${encodeURIComponent(bookingId)}/reschedule`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
 /** Load live Staff Dashboard data (bookings, escalations, call logs, active calls, advisories). */
 export async function fetchDashboard(): Promise<DashboardData> {
   return apiRequest<DashboardData>("/api/dashboard");

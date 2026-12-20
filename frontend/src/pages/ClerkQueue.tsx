@@ -34,9 +34,11 @@ import {
 } from "@/components/motion/MotionPrimitives";
 import {
   acknowledgeAlert,
+  cancelBooking,
   eventsUrl,
   fetchDashboard,
   fetchSlots,
+  rescheduleBooking,
   resolveCallback,
   type ActiveCallRecord,
   type Advisory,
@@ -52,6 +54,8 @@ type OutcomeFilter =
   | "ALL"
   | "EMERGENCY"
   | "BOOKED"
+  | "RESCHEDULED"
+  | "CANCELLED"
   | "DROPPED"
   | "IN_PROGRESS"
   | "INFO";
@@ -62,7 +66,9 @@ const OUTCOME_PRIORITY: Record<string, number> = {
   IN_PROGRESS: 1,
   DROPPED: 2,
   BOOKED: 3,
-  INFO: 4,
+  RESCHEDULED: 4,
+  CANCELLED: 5,
+  INFO: 6,
 };
 
 interface EventEnvelope<T> {
@@ -185,6 +191,10 @@ function getOutcomeBadgeClass(outcome: string): string {
       return "border-[#B91C1C] bg-[#B91C1C] text-white";
     case "BOOKED":
       return "border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D]";
+    case "RESCHEDULED":
+      return "border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]";
+    case "CANCELLED":
+      return "border-[#64748B]/40 bg-[#F1F5F9] text-[#475569] line-through";
     case "DROPPED":
       return "border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]";
     case "IN_PROGRESS":
@@ -237,6 +247,10 @@ export default function ClerkQueue() {
   const [selectedBriefId, setSelectedBriefId] = useState<string | null>(null);
   const [acknowledgingId, setAcknowledgingId] = useState<string | null>(null);
   const [resolvingCallId, setResolvingCallId] = useState<string | null>(null);
+  const [cancellingBookingId, setCancellingBookingId] = useState<string | null>(null);
+  const [reschedulingBookingId, setReschedulingBookingId] = useState<string | null>(null);
+  const [selectedRescheduleSlotId, setSelectedRescheduleSlotId] = useState<string>("");
+  const [showReschedulePicker, setShowReschedulePicker] = useState<boolean>(false);
   const [sseStatus, setSseStatus] = useState<SseStatus>("connecting");
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -445,6 +459,49 @@ export default function ClerkQueue() {
         void refreshTodaySlots();
         setLastUpdated(formatISTClock());
       });
+
+      source.addEventListener("booking:cancelled", (evt) => {
+        const parsed = parseEnvelope<{ booking: Booking; releasedSlotId: string }>(
+          (evt as MessageEvent<string>).data
+        );
+        if (!parsed?.payload?.booking || disposed) return;
+        const cancelled = parsed.payload.booking;
+        setBookings((prev) => upsertById(prev, cancelled, (b) => b.bookingId));
+        setSlots((prev) =>
+          prev.map((slot) =>
+            slot.slotId === parsed.payload.releasedSlotId ||
+            slot.bookingId === cancelled.bookingId
+              ? { ...slot, status: "AVAILABLE", bookingId: undefined }
+              : slot
+          )
+        );
+        void refreshTodaySlots();
+        setLastUpdated(formatISTClock());
+      });
+
+      source.addEventListener("booking:rescheduled", (evt) => {
+        const parsed = parseEnvelope<{
+          booking: Booking;
+          oldSlotId: string;
+          newSlotId: string;
+        }>((evt as MessageEvent<string>).data);
+        if (!parsed?.payload?.booking || disposed) return;
+        const updated = parsed.payload.booking;
+        setBookings((prev) => upsertById(prev, updated, (b) => b.bookingId));
+        setSlots((prev) =>
+          prev.map((slot) => {
+            if (slot.slotId === parsed.payload.oldSlotId) {
+              return { ...slot, status: "AVAILABLE", bookingId: undefined };
+            }
+            if (slot.slotId === parsed.payload.newSlotId) {
+              return { ...slot, status: "BOOKED", bookingId: updated.bookingId };
+            }
+            return slot;
+          })
+        );
+        void refreshTodaySlots();
+        setLastUpdated(formatISTClock());
+      });
     };
 
     connect();
@@ -525,9 +582,81 @@ export default function ClerkQueue() {
     }
   }, []);
 
+  const handleCancelBooking = useCallback(
+    async (bookingId: string) => {
+      setCancellingBookingId(bookingId);
+      setError(null);
+      try {
+        const res = await cancelBooking(bookingId, "Cancelled by staff");
+        if (res.booking) {
+          setBookings((prev) => upsertById(prev, res.booking!, (b) => b.bookingId));
+          setSlots((prev) =>
+            prev.map((slot) =>
+              slot.slotId === res.releasedSlotId || slot.bookingId === bookingId
+                ? { ...slot, status: "AVAILABLE", bookingId: undefined }
+                : slot
+            )
+          );
+        }
+        setShowReschedulePicker(false);
+        void refreshTodaySlots();
+        setLastUpdated(formatISTClock());
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error ? err.message : "Could not cancel booking."
+        );
+      } finally {
+        setCancellingBookingId(null);
+      }
+    },
+    [refreshTodaySlots]
+  );
+
+  const handleRescheduleBooking = useCallback(
+    async (bookingId: string, newSlotId: string) => {
+      if (!newSlotId) return;
+      setReschedulingBookingId(bookingId);
+      setError(null);
+      try {
+        const res = await rescheduleBooking(bookingId, {
+          newSlotId,
+          reason: "Rescheduled by staff",
+        });
+        if (res.booking) {
+          setBookings((prev) => upsertById(prev, res.booking!, (b) => b.bookingId));
+          setSlots((prev) =>
+            prev.map((slot) => {
+              if (slot.slotId === res.oldSlotId) {
+                return { ...slot, status: "AVAILABLE", bookingId: undefined };
+              }
+              if (slot.slotId === res.newSlotId) {
+                return { ...slot, status: "BOOKED", bookingId };
+              }
+              return slot;
+            })
+          );
+        }
+        setShowReschedulePicker(false);
+        setSelectedRescheduleSlotId("");
+        void refreshTodaySlots();
+        setLastUpdated(formatISTClock());
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error ? err.message : "Could not reschedule booking."
+        );
+      } finally {
+        setReschedulingBookingId(null);
+      }
+    },
+    [refreshTodaySlots]
+  );
+
   const todayIST = getTodayIST();
   const todaysBookingsCount = useMemo(
-    () => bookings.filter((b) => b.date === todayIST).length,
+    () =>
+      bookings.filter(
+        (b) => b.date === todayIST && (b.status || "CONFIRMED").toUpperCase() !== "CANCELLED"
+      ).length,
     [bookings, todayIST]
   );
 
@@ -570,15 +699,20 @@ export default function ClerkQueue() {
       if (linkedBooking) matchedBookingIds.add(linkedBooking.bookingId);
 
       const isEmergency = Boolean(log.isEmergency || log.redFlagTriggered);
+      const linkedStatus = (linkedBooking?.status || "").toUpperCase();
       const outcome = (
-        log.outcome ||
-        (isEmergency
+        isEmergency
           ? "EMERGENCY"
-          : linkedBooking
-          ? "BOOKED"
-          : log.callbackNeeded || log.disconnectStatus
-          ? "DROPPED"
-          : "INFO")
+          : linkedStatus === "CANCELLED"
+          ? "CANCELLED"
+          : linkedBooking?.rescheduledAt
+          ? "RESCHEDULED"
+          : log.outcome ||
+            (linkedBooking
+              ? "BOOKED"
+              : log.callbackNeeded || log.disconnectStatus
+              ? "DROPPED"
+              : "INFO")
       ).toUpperCase();
 
       rows.push({
@@ -630,7 +764,12 @@ export default function ClerkQueue() {
         doctorName: b.doctorName,
         department: b.specialty,
         bookedSlot: `${b.date} · ${b.displayTime}`,
-        outcome: "BOOKED",
+        outcome:
+          (b.status || "").toUpperCase() === "CANCELLED"
+            ? "CANCELLED"
+            : b.rescheduledAt
+            ? "RESCHEDULED"
+            : "BOOKED",
         summary: b.symptoms || `Booked with ${b.doctorName}`,
         symptoms: b.symptoms || "Not recorded",
         doctorBrief: b.doctorBrief,
@@ -661,6 +800,8 @@ export default function ClerkQueue() {
       ALL: doctorFilteredRows.length,
       EMERGENCY: 0,
       BOOKED: 0,
+      RESCHEDULED: 0,
+      CANCELLED: 0,
       DROPPED: 0,
       IN_PROGRESS: 0,
       INFO: 0,
@@ -737,6 +878,24 @@ export default function ClerkQueue() {
         badge: (
           <span className="clinic-mono text-[10px] opacity-75">
             {outcomeCounts.BOOKED}
+          </span>
+        ),
+      },
+      {
+        value: "RESCHEDULED" as OutcomeFilter,
+        label: "Rescheduled",
+        badge: (
+          <span className="clinic-mono text-[10px] opacity-75">
+            {outcomeCounts.RESCHEDULED}
+          </span>
+        ),
+      },
+      {
+        value: "CANCELLED" as OutcomeFilter,
+        label: "Cancelled",
+        badge: (
+          <span className="clinic-mono text-[10px] opacity-75">
+            {outcomeCounts.CANCELLED}
           </span>
         ),
       },
@@ -1649,12 +1808,79 @@ export default function ClerkQueue() {
                   )}
                 </div>
 
+                {/* Reschedule Picker inside Pre-visit Brief (for active confirmed bookings) */}
+                {selectedBrief.bookingId &&
+                  selectedBrief.outcome !== "CANCELLED" &&
+                  showReschedulePicker && (
+                    <div className="space-y-2 border border-[#D2DDD6] bg-[#F8FBF9] p-3">
+                      <p className="clinic-section-kicker text-[10px]">
+                        Select New Open Slot
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={selectedRescheduleSlotId}
+                          onChange={(e) => setSelectedRescheduleSlotId(e.target.value)}
+                          className="field-input h-8 flex-1 py-1 text-[12px]"
+                          aria-label="Choose new slot"
+                        >
+                          <option value="">Choose an available slot...</option>
+                          {slots
+                            .filter((s) => s.status === "AVAILABLE")
+                            .map((s) => (
+                              <option key={s.slotId} value={s.slotId}>
+                                {s.date} · {s.displayTime} — {s.doctorName}
+                              </option>
+                            ))}
+                        </select>
+                        <TactileButton
+                          variant="primary"
+                          size="xs"
+                          disabled={!selectedRescheduleSlotId}
+                          loading={reschedulingBookingId === selectedBrief.bookingId}
+                          onClick={() =>
+                            void handleRescheduleBooking(
+                              selectedBrief.bookingId!,
+                              selectedRescheduleSlotId
+                            )
+                          }
+                        >
+                          Confirm Move
+                        </TactileButton>
+                      </div>
+                    </div>
+                  )}
+
                 {/* Footer Actions */}
-                <div className="flex items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="clinic-badge border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]">
-                    Demo data · Not a diagnosis
+                    Not a diagnosis
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedBrief.bookingId &&
+                      selectedBrief.outcome !== "CANCELLED" && (
+                        <>
+                          <TactileButton
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setShowReschedulePicker((prev) => !prev);
+                              setSelectedRescheduleSlotId("");
+                            }}
+                          >
+                            {showReschedulePicker ? "Hide Slots" : "Reschedule"}
+                          </TactileButton>
+                          <TactileButton
+                            variant="danger-outline"
+                            size="sm"
+                            loading={cancellingBookingId === selectedBrief.bookingId}
+                            onClick={() =>
+                              void handleCancelBooking(selectedBrief.bookingId!)
+                            }
+                          >
+                            Cancel Visit
+                          </TactileButton>
+                        </>
+                      )}
                     {selectedBrief.redFlagTriggered &&
                       !selectedBrief.acknowledged &&
                       selectedBrief.callId && (
@@ -1672,7 +1898,10 @@ export default function ClerkQueue() {
                     <TactileButton
                       variant="ghost"
                       size="sm"
-                      onClick={() => setSelectedBriefId(null)}
+                      onClick={() => {
+                        setShowReschedulePicker(false);
+                        setSelectedBriefId(null);
+                      }}
                     >
                       Close
                     </TactileButton>

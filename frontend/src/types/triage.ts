@@ -48,6 +48,8 @@ export interface ChatApiResponse {
   escalated?: boolean;
   emergencyContacts?: EmergencyContacts;
   booking?: BookingRecord | null;
+  cancelledBooking?: BookingRecord | null;
+  rescheduledBooking?: BookingRecord | null;
   toolCalls?: ChatToolCallSummary[];
   safetyCheck?: SafetyCheckStatus;
   telemetry?: TelemetryMetrics;

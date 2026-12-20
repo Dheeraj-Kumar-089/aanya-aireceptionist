@@ -42,6 +42,10 @@ export interface BookingRecord {
   doctorBrief?: string;
   notes?: string;
   status: "CONFIRMED" | "CANCELLED" | string;
+  rescheduledAt?: string;
+  rescheduledFromSlotId?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
   createdAt: string;
 }
 

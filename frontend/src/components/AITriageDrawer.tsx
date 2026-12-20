@@ -166,7 +166,11 @@ export function AnayaReceptionistPanel({
 
       const escalated = Boolean(res.escalated || res.isInterrupt);
 
-      if (res.booking) {
+      if (res.cancelledBooking) {
+        setLatestBooking(null);
+      } else if (res.rescheduledBooking) {
+        setLatestBooking(res.rescheduledBooking);
+      } else if (res.booking) {
         setLatestBooking(res.booking);
       }
 
@@ -643,7 +647,9 @@ export function AnayaReceptionistPanel({
               />
               <div className="text-[12px] text-[#14532D]">
                 <p className="font-semibold">
-                  Appointment Confirmed{" "}
+                  {latestBooking.rescheduledAt
+                    ? "Appointment Rescheduled"
+                    : "Appointment Confirmed"}{" "}
                   <span className="clinic-mono ml-1 text-[11px] font-medium text-[#15803D]">
                     {latestBooking.bookingId}
                   </span>
