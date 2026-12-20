@@ -1,24 +1,23 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
-  X,
-  Mic,
-  MicOff,
-  Send,
-  Volume2,
-  VolumeX,
-  AlertCircle,
+  ArrowCounterClockwise,
+  CalendarCheck,
   CheckCircle,
-  CheckCircle2,
+  Headset,
+  Microphone,
+  MicrophoneSlash,
+  PaperPlaneRight,
   Phone,
-  Loader2,
-  RotateCcw,
-  MessageCircle,
-  CalendarClock,
-  Radio,
-  ShieldAlert,
-} from "lucide-react";
+  ShieldCheck,
+  ShieldWarning,
+  SpeakerHigh,
+  SpeakerSlash,
+  Warning,
+  X,
+} from "@phosphor-icons/react";
 import {
   endCallSession,
   fetchPrebuiltClip,
@@ -27,15 +26,22 @@ import {
   type ClinicSlot,
   type EmergencyContacts,
 } from "@/services/triageService";
+import { useAanyaVoice } from "@/hooks/useAanyaVoice";
 import {
-  useAanyaVoice,
-  type VoicePipelineMode,
-} from "@/hooks/useAanyaVoice";
+  ClinicalSquareBars,
+  GsapStaggerGroup,
+  LivePulseSquare,
+  MotionTabs,
+  SWISS_EASE,
+  TactileButton,
+  TypewriterText,
+  VoiceWaveform,
+  type WaveformMode,
+} from "@/components/motion/MotionPrimitives";
 import type {
   ChatApiResponse,
   ChatToolCallSummary,
   SafetyCheckStatus,
-  TelemetryMetrics,
   VoiceLanguage,
 } from "@/types/triage";
 
@@ -43,6 +49,7 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  animateTyping?: boolean;
   booking?: Booking | null;
   escalated?: boolean;
   emergencyContacts?: EmergencyContacts;
@@ -58,17 +65,19 @@ const DEFAULT_EMERGENCY_CONTACTS: EmergencyContacts = {
 
 function getInitialGreeting(language: VoiceLanguage): ChatMessage {
   return {
-    id: "welcome",
+    id: `welcome-${language}`,
     role: "assistant",
+    animateTyping: true,
     text:
       language === "hi-IN"
-        ? "नमस्ते, मैं आन्‍या बोल रही हूँ, Aanya Winter Care Clinic दिल्ली से। आज आपको क्या परेशानी हो रही है और मैं आपकी क्या मदद कर सकती हूँ?"
-        : "Hello, this is Aanya at Aanya Winter Care Clinic, Delhi. How are you feeling today, and how can I help you?",
+        ? "नमस्ते, मैं आन्‍या बोल रही हूँ, Aanya Winter Care Clinic से। आज आपको क्या परेशानी हो रही है और मैं आपकी क्या मदद कर सकती हूँ?"
+        : "Hello, this is Aanya at Aanya Winter Care Clinic. How are you feeling today, and how can I help you?",
   };
 }
 
 const DEMO_BUTTONS: Array<{
   id: string;
+  index: string;
   label: string;
   sublabel: string;
   language: VoiceLanguage;
@@ -77,24 +86,27 @@ const DEMO_BUTTONS: Array<{
 }> = [
   {
     id: "demo-en",
+    index: "01",
     label: "English Booking",
-    sublabel: "Fever & cough • Book slot",
+    sublabel: "Fever & cough · Book slot",
     language: "en-IN",
     prompt: "I have fever and cough for two days and want to book a doctor slot today.",
     variant: "en",
   },
   {
     id: "demo-hi",
-    label: "हिन्दी बुकिंग (Hindi)",
-    sublabel: "बुखार और खांसी • स्लॉट बुक करें",
+    index: "02",
+    label: "हिन्दी बुकिंग",
+    sublabel: "बुखार और खांसी · स्लॉट बुक",
     language: "hi-IN",
     prompt: "मुझे दो दिन से बुखार और खांसी है, आज डॉक्टर का समय बुक करना है।",
     variant: "hi",
   },
   {
     id: "demo-emergency",
+    index: "03",
     label: "Chest Pain Emergency",
-    sublabel: "Red-flag interrupt • Call 112",
+    sublabel: "Emergency alert · Call 112",
     language: "en-IN",
     prompt: "I have severe chest pain and trouble breathing",
     variant: "emergency",
@@ -121,23 +133,6 @@ function extractOfferedSlots(
   return (mentioned.length > 0 ? mentioned : available).slice(0, 3);
 }
 
-function getPipelineLabel(mode: VoicePipelineMode): string {
-  switch (mode) {
-    case "aws-ws":
-      return "WS Live";
-    case "wav-http":
-      return "WAV Fallback";
-    case "browser-speech":
-      return "Browser Speech";
-  }
-}
-
-function formatMs(value?: number): string {
-  return typeof value === "number" && Number.isFinite(value)
-    ? `${Math.round(value)} ms`
-    : "— ms";
-}
-
 export function AnayaReceptionistPanel({
   onClose,
   compact = false,
@@ -158,7 +153,6 @@ export function AnayaReceptionistPanel({
   const [emergencyInfo, setEmergencyInfo] = useState<EmergencyContacts | null>(
     null
   );
-  const [telemetry, setTelemetry] = useState<TelemetryMetrics | null>(null);
   const [safetyCheck, setSafetyCheck] = useState<SafetyCheckStatus>({
     status: "clear",
   });
@@ -173,10 +167,6 @@ export function AnayaReceptionistPanel({
     ) => {
       if (res.sessionId) {
         setSessionId(res.sessionId);
-      }
-
-      if (res.telemetry) {
-        setTelemetry(res.telemetry);
       }
 
       const escalated = Boolean(res.escalated || res.isInterrupt);
@@ -218,6 +208,7 @@ export function AnayaReceptionistPanel({
           id: `a-${Date.now()}`,
           role: "assistant",
           text: res.reply,
+          animateTyping: true,
           booking: res.booking,
           escalated,
           emergencyContacts: res.emergencyContacts,
@@ -237,7 +228,6 @@ export function AnayaReceptionistPanel({
     (data: ChatApiResponse & { transcript?: string; isInterrupt?: boolean }) => {
       setError(null);
       setIsSending(false);
-      // Audio playback for WS/WAV responses is already started inside useAanyaVoice
       applyTurnResponse(data, { appendTranscriptAsUser: true });
     },
     [applyTurnResponse]
@@ -261,7 +251,6 @@ export function AnayaReceptionistPanel({
     isUserSpeaking,
     isProcessing,
     partialTranscript,
-    voiceMode,
     startListening,
     stopListening,
     stopSpeaking,
@@ -321,7 +310,6 @@ export function AnayaReceptionistPanel({
                 allowBargeIn: false,
               });
             } else {
-              // Play pre-cached emergency 112 clip from backend if chat didn't include audio
               const clipKey = replyLang.startsWith("hi")
                 ? "emergency_hi"
                 : "emergency_en";
@@ -350,7 +338,7 @@ export function AnayaReceptionistPanel({
         setError(
           err instanceof Error
             ? err.message
-            : "Could not reach Aanya backend. Check that your backend server is running."
+            : "Unable to connect to Aanya right now. Please try again in a moment."
         );
       } finally {
         setIsSending(false);
@@ -395,7 +383,11 @@ export function AnayaReceptionistPanel({
     (nextLang: VoiceLanguage) => {
       if (nextLang === language) return;
       setLanguage(nextLang);
-      if (messages.length === 1 && messages[0].id === "welcome" && !sessionId) {
+      if (
+        messages.length === 1 &&
+        messages[0].id.startsWith("welcome") &&
+        !sessionId
+      ) {
         setMessages([getInitialGreeting(nextLang)]);
       }
     },
@@ -414,7 +406,6 @@ export function AnayaReceptionistPanel({
     setError(null);
     setLatestBooking(null);
     setEmergencyInfo(null);
-    setTelemetry(null);
     setSafetyCheck({ status: "clear" });
     setIsSending(false);
   }, [language, sessionId, stopListening, stopSpeaking]);
@@ -426,451 +417,514 @@ export function AnayaReceptionistPanel({
     });
   }, [stopSpeaking]);
 
+  const waveformMode: WaveformMode = isBusy
+    ? "thinking"
+    : isSpeaking
+    ? "speaking"
+    : isListening
+    ? isUserSpeaking
+      ? "hearing"
+      : "listening"
+    : "idle";
+
   const stateBadge = isLocked
     ? {
-        label: "Emergency — Call 112",
-        className: "border-red-300 bg-red-100 text-red-900",
-        dotClass: "bg-red-600",
+        label: "EMERGENCY · 112",
+        className: "border-[#B91C1C]/40 bg-[#FEF2F2] text-[#B91C1C]",
+        squareClass: "bg-[#B91C1C]",
+        pulse: true,
       }
     : isBusy
     ? {
-        label: "Thinking...",
-        className: "border-amber-300 bg-amber-50 text-amber-900",
-        dotClass: "bg-amber-500 animate-pulse",
+        label: "THINKING",
+        className: "border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]",
+        squareClass: "bg-[#D97706]",
+        pulse: true,
       }
     : isSpeaking
     ? {
-        label: "Speaking",
-        className: "border-emerald-300 bg-emerald-50 text-emerald-900",
-        dotClass: "bg-emerald-600 animate-pulse",
+        label: "SPEAKING",
+        className: "border-[#15803D]/40 bg-[#F0FDF4] text-[#15803D]",
+        squareClass: "bg-[#15803D]",
+        pulse: true,
       }
     : isListening
     ? {
-        label: isUserSpeaking ? "Listening (hearing you)" : "Listening...",
-        className: "border-red-200 bg-red-50 text-red-800",
-        dotClass: "bg-red-500 animate-pulse",
+        label: isUserSpeaking ? "HEARING YOU" : "LISTENING",
+        className: "border-[#B91C1C]/40 bg-[#FEF2F2] text-[#B91C1C]",
+        squareClass: "bg-[#B91C1C]",
+        pulse: true,
       }
     : {
-        label: "Ready",
-        className: "border-sky-200 bg-sky-50 text-sky-800",
-        dotClass: "bg-sky-600",
+        label: "READY",
+        className: "border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D]",
+        squareClass: "bg-[#15803D]",
+        pulse: false,
       };
 
-  const sttMs = telemetry?.sttMs;
-  const agentMs = telemetry?.agentMs ?? telemetry?.llmMs;
-  const pollyMs = telemetry?.pollyMs ?? telemetry?.ttsMs;
   const redFlagTriggered = safetyCheck.status === "emergency" || isLocked;
 
   return (
     <div
       className={`flex flex-col bg-white overflow-hidden ${
-        compact
-          ? "h-full"
-          : "rounded-3xl border border-sky-200 shadow-xl shadow-sky-950/5 h-[680px] sm:h-[720px]"
+        compact ? "h-full" : "h-[620px] lg:h-[680px]"
       }`}
     >
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 bg-gradient-to-r from-sky-50 to-emerald-50 px-4 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-700 text-white shadow-sm">
-            <MessageCircle className="h-5 w-5" />
+      {/* Console Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D2DDD6] bg-white px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="grid h-8 w-8 shrink-0 place-items-center bg-[#0F291E] text-white">
+            <Headset size={16} weight="regular" aria-hidden="true" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-extrabold text-slate-900">
-                Aanya — Winter Care Receptionist
+              <h2 className="text-[13px] font-semibold tracking-[0.01em] text-[#0F172A]">
+                Aanya Voice Console
               </h2>
-              <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                Demo data
+              <span className={`clinic-badge py-[1px] ${stateBadge.className}`}>
+                <LivePulseSquare
+                  colorClass={stateBadge.squareClass}
+                  active={stateBadge.pulse}
+                  className="h-1.5 w-1.5"
+                />
+                {stateBadge.label}
               </span>
             </div>
-            <p className="text-xs text-slate-600">
-              {getPipelineLabel(voiceMode)} •{" "}
-              {sessionId ? `Call ${sessionId}` : "Ready to talk"}
+            <p className="text-[11px] text-[#64748B]">
+              {sessionId
+                ? `Active visit inquiry · Ref ${sessionId}`
+                : "English & हिन्दी voice receptionist"}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
-          {/* Auto / English / हिन्दी Toggle */}
-          <div
-            role="group"
-            aria-label="Choose voice language"
-            className="inline-flex rounded-xl border border-sky-200 bg-white p-0.5 text-xs font-bold"
-          >
-            <button
-              type="button"
-              onClick={() => handleLanguageChange("auto")}
-              disabled={isBusy}
-              className={`rounded-lg px-2 py-1.5 transition ${
-                language === "auto"
-                  ? "bg-slate-800 text-white shadow-sm"
-                  : "text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              Auto
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLanguageChange("en-IN")}
-              disabled={isBusy}
-              className={`rounded-lg px-2.5 py-1.5 transition ${
-                language === "en-IN"
-                  ? "bg-sky-700 text-white shadow-sm"
-                  : "text-slate-700 hover:bg-sky-50"
-              }`}
-            >
-              English
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLanguageChange("hi-IN")}
-              disabled={isBusy}
-              className={`rounded-lg px-2.5 py-1.5 transition ${
-                language === "hi-IN"
-                  ? "bg-orange-600 text-white shadow-sm"
-                  : "text-slate-700 hover:bg-orange-50"
-              }`}
-            >
-              हिन्दी
-            </button>
-          </div>
+          <MotionTabs<VoiceLanguage>
+            layoutId="aanya-lang-tabs"
+            variant="dark"
+            size="sm"
+            ariaLabel="Choose voice language"
+            value={language}
+            onChange={handleLanguageChange}
+            options={[
+              { value: "auto", label: "AUTO", disabled: isBusy },
+              { value: "en-IN", label: "EN", disabled: isBusy },
+              { value: "hi-IN", label: "हिन्दी", disabled: isBusy },
+            ]}
+          />
 
-          <button
-            type="button"
+          <TactileButton
+            variant="ghost"
+            size="sm"
             onClick={handleToggleMute}
-            className="rounded-xl p-2 text-slate-600 hover:bg-white/80 transition"
             aria-label={isMuted ? "Unmute Aanya voice" : "Mute Aanya voice"}
             title={isMuted ? "Voice Muted" : "Voice On"}
+            className="w-8 px-0"
           >
             {isMuted ? (
-              <VolumeX className="h-5 w-5" />
+              <SpeakerSlash size={15} weight="regular" className="text-[#64748B]" />
             ) : (
-              <Volume2 className="h-5 w-5 text-sky-700" />
+              <SpeakerHigh size={15} weight="regular" className="text-[#15803D]" />
             )}
-          </button>
-          <button
-            type="button"
+          </TactileButton>
+
+          <TactileButton
+            variant="ghost"
+            size="sm"
             onClick={handleReset}
-            className="rounded-xl p-2 text-slate-600 hover:bg-white/80 transition"
             aria-label="Start new call"
             title="New Call"
+            className="w-8 px-0"
           >
-            <RotateCcw className="h-5 w-5" />
-          </button>
+            <ArrowCounterClockwise size={15} weight="regular" />
+          </TactileButton>
+
           {onClose && (
-            <button
-              type="button"
+            <TactileButton
+              variant="ghost"
+              size="sm"
               onClick={onClose}
-              className="rounded-xl p-2 text-slate-600 hover:bg-white/80 transition"
               aria-label="Close receptionist"
+              className="w-8 px-0"
             >
-              <X className="h-5 w-5" />
-            </button>
+              <X size={15} weight="regular" />
+            </TactileButton>
           )}
         </div>
       </div>
 
-      {/* Mandatory Disclaimer + 1-line instruction */}
-      <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 space-y-0.5">
-        <p className="flex items-center gap-2 text-xs font-bold text-amber-950">
-          <AlertCircle className="h-4 w-4 shrink-0 text-amber-700" />
-          <span>This is not medical advice. In an emergency call 112.</span>
-        </p>
-      </div>
-
-      {/* Live State & Latency Pill */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${stateBadge.className}`}
-        >
-          <span className={`h-2 w-2 rounded-full ${stateBadge.dotClass}`} />
-          {stateBadge.label}
+      {/* Patient Safety Status Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D2DDD6] bg-[#F4F7F5] px-4 py-1.5">
+        <span className="text-[11px] text-[#475569]">
+          Speak naturally in English or हिन्दी to check symptoms or book a visit.
         </span>
 
-        <div
+        <span
           aria-live="polite"
-          className={`inline-flex flex-wrap items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+          className={`clinic-badge py-[1px] ${
             redFlagTriggered
-              ? "border-red-300 bg-red-50 text-red-900"
-              : "border-slate-200 bg-slate-50 text-slate-700"
+              ? "border-[#B91C1C]/50 bg-[#FEF2F2] text-[#B91C1C]"
+              : "border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D]"
           }`}
         >
-          <span>STT {formatMs(sttMs)}</span>
-          <span className="opacity-40">|</span>
-          <span>Agent {formatMs(agentMs)}</span>
-          <span className="opacity-40">|</span>
-          <span>Polly {formatMs(pollyMs)}</span>
-          <span className="opacity-40">|</span>
-          <span
-            className={`inline-flex items-center gap-1 font-bold ${
-              redFlagTriggered ? "text-red-700" : "text-emerald-700"
-            }`}
-          >
-            {redFlagTriggered ? (
-              <ShieldAlert className="h-3.5 w-3.5" />
-            ) : (
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            )}
-            Red-flag check: {redFlagTriggered ? "Triggered" : "Clear"}
-          </span>
-        </div>
+          {redFlagTriggered ? (
+            <ShieldWarning size={13} weight="bold" aria-hidden="true" />
+          ) : (
+            <ShieldCheck size={13} weight="bold" aria-hidden="true" />
+          )}
+          {redFlagTriggered ? "Emergency alert active" : "Safety check: Clear"}
+        </span>
       </div>
 
-      {/* Emergency Call 112 Banner (halts booking in this session) */}
-      {emergencyInfo && (
-        <div
-          role="alert"
-          className="border-b-2 border-red-500 bg-red-50 px-4 py-3 text-red-950"
-        >
-          <div className="flex items-start gap-2.5">
-            <ShieldAlert className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
-            <div className="text-sm space-y-1.5">
-              <p className="font-extrabold text-red-900">
-                Emergency Detected — Call 112 Immediately
-              </p>
-              <p className="text-xs font-medium text-red-800">
-                Booking is halted for this session for your safety. Tap New Call
-                to start a fresh session after getting help.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href={`tel:${emergencyInfo.nationalEmergency}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm"
-                >
-                  <Phone className="h-3.5 w-3.5" />
-                  Call {emergencyInfo.nationalEmergency} / 108
-                </a>
-                <a
-                  href={`tel:${emergencyInfo.emergencyHelpline}`}
-                  className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-800"
-                >
-                  <Phone className="h-3.5 w-3.5" />
-                  Helpline: {emergencyInfo.emergencyHelpline}
-                </a>
-                <a
-                  href={`tel:${emergencyInfo.ambulanceDispatch}`}
-                  className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-800"
-                >
-                  <Phone className="h-3.5 w-3.5" />
-                  Ambulance: {emergencyInfo.ambulanceDispatch}
-                </a>
+      {/* Emergency Call 112 Banner */}
+      <AnimatePresence>
+        {emergencyInfo && (
+          <motion.div
+            key="emergency-banner"
+            role="alert"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.24, ease: SWISS_EASE }}
+            className="overflow-hidden border-b border-[#B91C1C]/40 border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2]"
+          >
+            <div className="px-4 py-3 text-[#7F1D1D]">
+              <div className="flex items-start gap-2.5">
+                <ShieldWarning
+                  size={18}
+                  weight="fill"
+                  className="mt-0.5 shrink-0 text-[#B91C1C]"
+                  aria-hidden="true"
+                />
+                <div className="space-y-2">
+                  <div>
+                    <p className="text-[12.5px] font-semibold uppercase tracking-[0.03em] text-[#B91C1C]">
+                      Emergency Detected — Call 112 Immediately
+                    </p>
+                    <p className="text-[12px] text-[#7F1D1D]">
+                      Booking is halted for this session. Reset after obtaining emergency care.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={`tel:${emergencyInfo.nationalEmergency}`}
+                      className="inline-flex h-8 items-center gap-1.5 bg-[#B91C1C] px-3 text-[11.5px] font-semibold text-white transition-colors hover:bg-[#991B1B]"
+                    >
+                      <Phone size={13} weight="fill" aria-hidden="true" />
+                      <span className="clinic-mono">
+                        {emergencyInfo.nationalEmergency} / 108
+                      </span>
+                    </a>
+                    <a
+                      href={`tel:${emergencyInfo.emergencyHelpline}`}
+                      className="inline-flex h-8 items-center gap-1.5 border border-[#B91C1C]/40 bg-white px-3 text-[11.5px] font-semibold text-[#B91C1C] transition-colors hover:bg-[#FEE2E2]"
+                    >
+                      <Phone size={13} aria-hidden="true" />
+                      <span className="clinic-mono">
+                        {emergencyInfo.emergencyHelpline}
+                      </span>
+                    </a>
+                    <a
+                      href={`tel:${emergencyInfo.ambulanceDispatch}`}
+                      className="inline-flex h-8 items-center gap-1.5 border border-[#B91C1C]/40 bg-white px-3 text-[11.5px] font-semibold text-[#B91C1C] transition-colors hover:bg-[#FEE2E2]"
+                    >
+                      <Phone size={13} aria-hidden="true" />
+                      <span className="clinic-mono">
+                        {emergencyInfo.ambulanceDispatch}
+                      </span>
+                    </a>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Confirmed Booking Banner */}
-      {latestBooking && !emergencyInfo && (
-        <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-3">
-          <div className="flex items-start gap-2.5">
-            <CheckCircle className="h-5 w-5 shrink-0 text-emerald-700 mt-0.5" />
-            <div className="text-sm text-emerald-950">
-              <p className="font-extrabold">
-                Appointment Confirmed ({latestBooking.bookingId})
-              </p>
-              <p className="text-xs text-emerald-800 mt-0.5">
-                {latestBooking.patientName} • {latestBooking.doctorName} (
-                {latestBooking.specialty}) • {latestBooking.date} at{" "}
-                {latestBooking.displayTime}
-              </p>
+      <AnimatePresence>
+        {latestBooking && !emergencyInfo && (
+          <motion.div
+            key="booking-banner"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.24, ease: SWISS_EASE }}
+            className="overflow-hidden border-b border-[#15803D]/30 border-l-[3px] border-l-[#15803D] bg-[#F0FDF4]"
+          >
+            <div className="flex items-start gap-2.5 px-4 py-2.5">
+              <CheckCircle
+                size={16}
+                weight="fill"
+                className="mt-0.5 shrink-0 text-[#15803D]"
+                aria-hidden="true"
+              />
+              <div className="text-[12px] text-[#14532D]">
+                <p className="font-semibold">
+                  Appointment Confirmed{" "}
+                  <span className="clinic-mono ml-1 text-[11px] font-medium text-[#15803D]">
+                    {latestBooking.bookingId}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-[#166534]">
+                  {latestBooking.patientName} · {latestBooking.doctorName} ({latestBooking.specialty}) ·{" "}
+                  <span className="clinic-mono">{latestBooking.date}</span> at{" "}
+                  <span className="clinic-mono font-semibold">{latestBooking.displayTime}</span>
+                </p>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Chat Messages */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/50">
-        {messages.map((msg, idx) => {
-          const showSlots =
-            msg.role === "assistant" &&
-            !latestBooking &&
-            !emergencyInfo &&
-            !isBusy &&
-            idx === messages.length - 1 &&
-            Boolean(msg.offeredSlots && msg.offeredSlots.length > 0);
+      {/* Transcript / Messages Area */}
+      <div className="flex-1 space-y-3 overflow-y-auto bg-[#F8FBF9] p-4">
+        <AnimatePresence initial={false}>
+          {messages.map((msg, idx) => {
+            const isLast = idx === messages.length - 1;
+            const showSlots =
+              msg.role === "assistant" &&
+              !latestBooking &&
+              !emergencyInfo &&
+              !isBusy &&
+              isLast &&
+              Boolean(msg.offeredSlots && msg.offeredSlots.length > 0);
 
-          return (
-            <div key={msg.id} className="space-y-2">
-              <div
-                className={`flex ${
-                  msg.role === "user" ? "justify-end" : "justify-start"
-                }`}
+            return (
+              <motion.div
+                key={msg.id}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.2, ease: SWISS_EASE }}
+                className="space-y-2"
               >
                 <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm ${
-                    msg.role === "user"
-                      ? "bg-sky-700 text-white rounded-br-sm"
-                      : msg.escalated
-                      ? "bg-red-50 border border-red-300 text-red-950 rounded-bl-sm"
-                      : "bg-white border border-slate-200 text-slate-900 rounded-bl-sm"
+                  className={`flex ${
+                    msg.role === "user" ? "justify-end" : "justify-start"
                   }`}
                 >
-                  <p className="text-[11px] font-bold uppercase tracking-wide opacity-70 mb-1">
-                    {msg.role === "user" ? "Caller" : "Aanya"}
-                  </p>
-                  <p>{msg.text}</p>
-                </div>
-              </div>
-
-              {showSlots && (
-                <div className="flex flex-wrap gap-2 pl-1">
-                  {msg.offeredSlots!.map((slot) => (
-                    <button
-                      key={slot.slotId}
-                      type="button"
-                      onClick={() => {
-                        const typedName = inputText.trim();
-                        if (typedName) setInputText("");
-                        const messageText = typedName
-                          ? `My name is ${typedName}, book ${slot.displayTime}`
-                          : `Book ${slot.displayTime} with ${slot.doctorName}`;
-                        void handleSend(messageText);
-                      }}
-                      className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
+                  <div
+                    className={`max-w-[86%] border px-3.5 py-2.5 text-[13px] leading-[1.55] ${
+                      msg.role === "user"
+                        ? "border-[#0F291E] bg-[#0F291E] text-white"
+                        : msg.escalated
+                        ? "border-[#B91C1C]/40 border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2] text-[#7F1D1D]"
+                        : "border-[#D2DDD6] border-l-[3px] border-l-[#15803D] bg-white text-[#0F172A]"
+                    }`}
+                  >
+                    <p
+                      className={`clinic-mono mb-1 text-[10px] font-semibold uppercase tracking-[0.07em] ${
+                        msg.role === "user"
+                          ? "text-[#86EFAC]"
+                          : msg.escalated
+                          ? "text-[#B91C1C]"
+                          : "text-[#15803D]"
+                      }`}
                     >
-                      <CalendarClock className="h-4 w-4 text-emerald-700 shrink-0" />
-                      <span>
-                        Book {slot.displayTime} • {slot.doctorName}
-                      </span>
-                    </button>
-                  ))}
+                      {msg.role === "user" ? "YOU" : "AANYA · RECEPTIONIST"}
+                    </p>
+                    <p>
+                      {msg.role === "assistant" && msg.animateTyping && isLast ? (
+                        <TypewriterText text={msg.text} speedMs={14} />
+                      ) : (
+                        msg.text
+                      )}
+                    </p>
+                  </div>
                 </div>
-              )}
-            </div>
-          );
-        })}
+
+                {showSlots && (
+                  <div className="flex flex-wrap gap-2 pl-1">
+                    {msg.offeredSlots!.map((slot) => (
+                      <TactileButton
+                        key={slot.slotId}
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          const typedName = inputText.trim();
+                          if (typedName) setInputText("");
+                          const messageText = typedName
+                            ? `My name is ${typedName}, book ${slot.displayTime}`
+                            : `Book ${slot.displayTime} with ${slot.doctorName}`;
+                          void handleSend(messageText);
+                        }}
+                        className="border-[#15803D]/40 bg-[#F0FDF4] text-[#14532D] hover:bg-[#DCFCE7] hover:border-[#15803D]"
+                      >
+                        <CalendarCheck size={14} weight="regular" className="text-[#15803D]" />
+                        <span className="clinic-mono">{slot.displayTime}</span>
+                        <span className="text-[#166534]">· {slot.doctorName}</span>
+                      </TactileButton>
+                    ))}
+                  </div>
+                )}
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
 
         {/* Live Partial Captions */}
-        {(isListening || partialTranscript) && (
-          <div className="flex justify-end">
-            <div className="max-w-[85%] rounded-2xl rounded-br-sm border border-dashed border-sky-300 bg-sky-50 px-4 py-2.5 text-sm text-sky-900">
-              <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-sky-700 mb-0.5">
-                <Radio className="h-3 w-3 animate-pulse" />
-                Live caption
-              </p>
-              <p className="italic">
-                {partialTranscript ||
-                  (language === "hi-IN"
-                    ? "सुन रही हूँ... बोलिए"
-                    : "Listening... speak now")}
-              </p>
-            </div>
-          </div>
-        )}
+        <AnimatePresence>
+          {(isListening || partialTranscript) && (
+            <motion.div
+              key="partial-caption"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              className="flex justify-end"
+            >
+              <div className="max-w-[86%] border border-dashed border-[#15803D]/60 bg-[#ECFDF5] px-3.5 py-2 text-[12.5px] text-[#14532D]">
+                <p className="clinic-mono mb-0.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[#15803D]">
+                  <LivePulseSquare colorClass="bg-[#15803D]" active className="h-1.5 w-1.5" />
+                  Live Caption
+                </p>
+                <p className="italic">
+                  {partialTranscript ||
+                    (language === "hi-IN"
+                      ? "सुन रही हूँ... बोलिए"
+                      : "Listening... speak now")}
+                </p>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {isBusy && (
-          <div className="flex justify-start">
-            <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
-              <Loader2 className="h-4 w-4 animate-spin text-sky-700" />
-              <span>Aanya is thinking...</span>
-            </div>
-          </div>
-        )}
+        {/* Processing Indicator */}
+        <AnimatePresence>
+          {isBusy && (
+            <motion.div
+              key="thinking-indicator"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              className="flex justify-start"
+            >
+              <div className="inline-flex items-center gap-2.5 border border-[#D2DDD6] border-l-[3px] border-l-[#D97706] bg-white px-3.5 py-2 text-[12px] text-[#475569]">
+                <ClinicalSquareBars colorClass="bg-[#15803D]" />
+                <span className="clinic-mono text-[11px] uppercase tracking-[0.04em]">
+                  Aanya is processing...
+                </span>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* 3 Big One-Click Demo Buttons on Fresh Session */}
+        {/* 3 One-Click Demo Scenario Cards (GSAP staggered) */}
         {messages.length === 1 && !isBusy && !isLocked && (
-          <div className="pt-2 space-y-2">
-            <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
-              One-click demo scenarios:
+          <div className="pt-3">
+            <p className="clinic-section-kicker mb-2">
+              Quick Demo Scenarios
             </p>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <GsapStaggerGroup className="grid gap-2 sm:grid-cols-3">
               {DEMO_BUTTONS.map((demo) => {
                 const style =
                   demo.variant === "emergency"
-                    ? "border-red-300 bg-red-50 text-red-950 hover:bg-red-100"
+                    ? "border-l-[3px] border-l-[#B91C1C] bg-white hover:bg-[#FEF2F2]"
                     : demo.variant === "hi"
-                    ? "border-orange-300 bg-orange-50 text-orange-950 hover:bg-orange-100"
-                    : "border-sky-300 bg-sky-50 text-sky-950 hover:bg-sky-100";
+                    ? "border-l-[3px] border-l-[#D97706] bg-white hover:bg-[#FFFBEB]"
+                    : "border-l-[3px] border-l-[#15803D] bg-white hover:bg-[#ECFDF5]";
 
                 return (
-                  <button
+                  <motion.button
                     key={demo.id}
+                    data-stagger-item
                     type="button"
+                    whileHover={{ y: -1 }}
+                    whileTap={{ scale: 0.985 }}
                     onClick={() => void handleSend(demo.prompt, demo.language)}
-                    className={`rounded-2xl border-2 px-3.5 py-3 text-left transition shadow-sm ${style}`}
+                    className={`group flex flex-col items-start border border-[#D2DDD6] p-3 text-left transition-colors ${style}`}
                   >
-                    <p className="text-xs font-extrabold flex items-center gap-1.5">
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="clinic-mono text-[10px] font-medium text-[#64748B]">
+                        {demo.index}
+                      </span>
                       {demo.variant === "emergency" && (
-                        <ShieldAlert className="h-4 w-4 text-red-600 shrink-0" />
+                        <ShieldWarning
+                          size={14}
+                          weight="fill"
+                          className="text-[#B91C1C]"
+                          aria-hidden="true"
+                        />
                       )}
+                    </div>
+                    <p className="mt-1 text-[12px] font-semibold text-[#0F172A]">
                       {demo.label}
                     </p>
-                    <p className="mt-0.5 text-[11px] opacity-80">
+                    <p className="mt-0.5 text-[11px] text-[#475569]">
                       {demo.sublabel}
                     </p>
-                  </button>
+                  </motion.button>
                 );
               })}
-            </div>
+            </GsapStaggerGroup>
           </div>
         )}
 
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Error Box */}
-      {error && (
-        <div
-          role="alert"
-          className="border-t border-red-200 bg-red-50 px-4 py-2 text-xs font-medium text-red-700 flex items-center justify-between"
-        >
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="ml-2 rounded p-0.5 font-bold text-red-800 hover:bg-red-100"
-            aria-label="Dismiss error"
+      {/* Error Strip */}
+      <AnimatePresence>
+        {error && (
+          <motion.div
+            key="error-strip"
+            role="alert"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            className="flex items-center justify-between border-t border-[#B91C1C]/40 bg-[#FEF2F2] px-4 py-2 text-[12px] font-medium text-[#B91C1C]"
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+            <span className="flex items-center gap-2">
+              <Warning size={14} weight="fill" aria-hidden="true" />
+              {error}
+            </span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="ml-2 p-0.5 text-[#B91C1C] hover:bg-[#FEE2E2]"
+              aria-label="Dismiss error"
+            >
+              <X size={13} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Large Tap to Talk + Text Input Area */}
-      <div className="border-t border-slate-200 bg-white p-3 space-y-2">
-        <div className="flex flex-col items-center gap-1">
-          <button
-            type="button"
-            onClick={handleToggleMic}
-            disabled={isBusy || isLocked}
-            className={`inline-flex w-full min-h-14 items-center justify-center gap-2.5 rounded-2xl px-6 text-base font-extrabold shadow-sm transition disabled:opacity-50 ${
-              isListening
-                ? "bg-red-600 text-white animate-pulse hover:bg-red-700"
-                : isLocked
-                ? "bg-slate-200 text-slate-600 cursor-not-allowed"
-                : "bg-sky-700 text-white hover:bg-sky-800"
-            }`}
-            aria-label={isListening ? "Stop listening" : "Tap to talk"}
-          >
+      {/* Docked Input Console */}
+      <div className="space-y-2 border-t border-[#D2DDD6] bg-white p-3">
+        <TactileButton
+          variant={isListening ? "danger" : isLocked ? "ghost" : "primary"}
+          size="lg"
+          onClick={handleToggleMic}
+          disabled={isBusy || isLocked}
+          aria-label={isListening ? "Stop listening" : "Tap to talk"}
+          className={`w-full justify-between px-4 ${
+            isLocked ? "bg-[#EBF2EE] text-[#64748B]" : ""
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
             {isListening ? (
-              <>
-                <MicOff className="h-5 w-5" />
-                <span>
-                  {isUserSpeaking
-                    ? "Listening... (stop speaking to send)"
-                    : "Tap to stop listening"}
-                </span>
-              </>
+              <MicrophoneSlash size={17} weight="fill" aria-hidden="true" />
             ) : (
-              <>
-                <Mic className="h-5 w-5" />
-                <span>
-                  {isLocked
-                    ? "Session paused — Call 112"
-                    : language === "hi-IN"
-                    ? "बोलने के लिए टैप करें (Tap to talk)"
-                    : "Tap to talk"}
-                </span>
-              </>
+              <Microphone size={17} weight="regular" aria-hidden="true" />
             )}
-          </button>
-          <p className="text-[11px] text-slate-500">
-            Tap the mic, speak in English or हिन्दी, and pause ~1 second when
-            finished.
-          </p>
-        </div>
+            <span className="text-[12.5px] font-semibold uppercase tracking-[0.04em]">
+              {isListening
+                ? isUserSpeaking
+                  ? "Listening — pause to send"
+                  : "Tap to stop listening"
+                : isLocked
+                ? "Session paused — Call 112"
+                : language === "hi-IN"
+                ? "बोलने के लिए टैप करें (Tap to talk)"
+                : "Tap to Talk"}
+            </span>
+          </span>
+          <VoiceWaveform
+            mode={waveformMode}
+            bars={9}
+            barClassName={isLocked ? "bg-[#94A3B8]" : "bg-white/90"}
+          />
+        </TactileButton>
 
         <form
           onSubmit={(e) => {
@@ -885,60 +939,81 @@ export function AnayaReceptionistPanel({
             onChange={(e) => setInputText(e.target.value)}
             placeholder={
               isLocked
-                ? "Session halted after emergency alert. Tap New Call to restart."
+                ? "Session halted after emergency alert. Start a new call."
                 : language === "hi-IN"
                 ? "हिन्दी या English में अपने लक्षण लिखें..."
                 : "Or type your symptoms or reply here..."
             }
-            className="field-input flex-1 disabled:bg-slate-100 disabled:text-slate-500"
+            className="field-input flex-1 disabled:bg-[#EBF2EE] disabled:text-[#64748B]"
             disabled={isBusy || isLocked}
             aria-label="Type your message to Aanya"
           />
 
-          <button
+          <TactileButton
             type="submit"
+            variant="dark"
+            size="md"
+            loading={isSending}
+            loadingLabel="Sending"
             disabled={isBusy || isLocked || !inputText.trim()}
-            className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 font-bold text-white transition hover:bg-slate-800 disabled:opacity-40"
             aria-label="Send message"
+            className="px-4"
           >
-            <Send className="h-4 w-4" />
+            <PaperPlaneRight size={14} weight="fill" aria-hidden="true" />
             <span className="hidden sm:inline">Send</span>
-          </button>
+          </TactileButton>
         </form>
+
+        <p className="text-[11px] text-[#64748B]">
+          Tap the mic, speak in English or हिन्दी, and pause ~1s when finished.
+        </p>
       </div>
     </div>
   );
 }
 
-/** Floating drawer wrapper kept compatible with App.tsx */
+/** Floating drawer wrapper kept compatible for optional embedding */
 export function AITriageDrawer() {
   const [isOpen, setIsOpen] = useState(false);
 
-  if (!isOpen) {
-    return (
-      <button
-        type="button"
-        onClick={() => setIsOpen(true)}
-        className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-2xl bg-sky-700 px-4 py-3.5 font-bold text-white shadow-xl shadow-sky-950/25 transition hover:bg-sky-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-sky-400"
-        aria-label="Talk to Aanya Receptionist"
-      >
-        <Mic className="h-5 w-5" />
-        <span className="text-sm">Talk to Aanya</span>
-      </button>
-    );
-  }
-
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-end md:items-center md:justify-center pb-[env(safe-area-inset-bottom)]">
-      <div
-        className="fixed inset-0 bg-black/35 backdrop-blur-sm"
-        onClick={() => setIsOpen(false)}
-        aria-hidden="true"
-      />
-      <div className="relative w-full max-w-lg h-[90vh] md:h-[85vh] bg-white rounded-t-3xl md:rounded-3xl shadow-2xl overflow-hidden animate-slide-up">
-        <AnayaReceptionistPanel compact onClose={() => setIsOpen(false)} />
-      </div>
-    </div>
+    <AnimatePresence>
+      {!isOpen ? (
+        <TactileButton
+          key="fab"
+          variant="primary"
+          size="lg"
+          onClick={() => setIsOpen(true)}
+          className="fixed bottom-5 right-5 z-50"
+          aria-label="Talk to Aanya Receptionist"
+        >
+          <Microphone size={17} weight="fill" />
+          <span>Talk to Aanya</span>
+        </TactileButton>
+      ) : (
+        <div
+          key="drawer"
+          className="fixed inset-0 z-50 flex items-end justify-end pb-[env(safe-area-inset-bottom)] md:items-center md:justify-center"
+        >
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-[#0F172A]/45"
+            onClick={() => setIsOpen(false)}
+            aria-hidden="true"
+          />
+          <motion.div
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 14 }}
+            transition={{ duration: 0.22, ease: SWISS_EASE }}
+            className="relative h-[88vh] w-full max-w-lg overflow-hidden border border-[#D2DDD6] bg-white md:h-[82vh]"
+          >
+            <AnayaReceptionistPanel compact onClose={() => setIsOpen(false)} />
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
   );
 }
-

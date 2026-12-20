@@ -1,98 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Activity,
-  AlertCircle,
+  ArrowRight,
   Clock,
-  LayoutDashboard,
   MapPin,
   Phone,
   Snowflake,
   Stethoscope,
-} from "lucide-react";
-import { BrandLogo } from "@/components/BrandLogo";
+  Warning,
+} from "@phosphor-icons/react";
 import { AnayaReceptionistPanel } from "@/components/AITriageDrawer";
+import { TopCommandHeader } from "@/components/navigation/NavigationShell";
 import {
-  checkHealth,
+  GsapStaggerGroup,
+  LivePulseSquare,
+  PageTransition,
+} from "@/components/motion/MotionPrimitives";
+import {
   fetchDashboard,
-  wsUrl,
   type Advisory,
   type Doctor,
 } from "@/services/triageService";
 
-type CheckState = "idle" | "checking" | "ok" | "error";
+const EMERGENCY_LINES = [
+  { label: "National", number: "112", display: "112 / 108" },
+  { label: "Helpline", number: "08448025624", display: "08448025624" },
+  { label: "Ambulance", number: "09350538741", display: "09350538741" },
+  { label: "Clinic Desk", number: "01122811700", display: "011-22811700" },
+];
 
 export default function Index() {
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [advisories, setAdvisories] = useState<Advisory[]>([]);
-  const [healthStatus, setHealthStatus] = useState<CheckState>("idle");
-  const [healthNote, setHealthNote] = useState("Not checked");
-  const [echoStatus, setEchoStatus] = useState<CheckState>("idle");
-  const [echoNote, setEchoNote] = useState("Not tested");
-
-  const echoWsRef = useRef<WebSocket | null>(null);
-
-  const runHealthCheck = useCallback(async () => {
-    setHealthStatus("checking");
-    setHealthNote("Checking /health...");
-    try {
-      const res = await checkHealth();
-      setHealthStatus("ok");
-      setHealthNote(
-        typeof res.status === "string"
-          ? `Online (${res.status})`
-          : "Backend online"
-      );
-    } catch {
-      setHealthStatus("error");
-      setHealthNote("Backend unreachable");
-    }
-  }, []);
-
-  const runWsEchoTest = useCallback(() => {
-    echoWsRef.current?.close();
-    setEchoStatus("checking");
-    setEchoNote("Connecting to /ws/voice?mode=echo...");
-
-    let settled = false;
-    const finish = (state: CheckState, note: string, ws?: WebSocket) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      setEchoStatus(state);
-      setEchoNote(note);
-      ws?.close();
-    };
-
-    const ws = new WebSocket(wsUrl("/ws/voice?mode=echo"));
-    echoWsRef.current = ws;
-
-    const timer = window.setTimeout(() => {
-      finish("error", "Timed out (5s)", ws);
-    }, 5000);
-
-    ws.onopen = () => {
-      ws.send("aanya-echo-ping");
-    };
-
-    ws.onmessage = (event) => {
-      const preview =
-        typeof event.data === "string"
-          ? event.data.slice(0, 40)
-          : "binary echo received";
-      finish("ok", `Echo OK: ${preview}`, ws);
-    };
-
-    ws.onerror = () => {
-      finish("error", "WebSocket failed", ws);
-    };
-
-    ws.onclose = () => {
-      if (!settled) {
-        finish("error", "Closed before echo");
-      }
-    };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -101,245 +40,227 @@ export default function Index() {
         if (!active) return;
         setDoctors(data.doctors || []);
         setAdvisories((data.advisories || []).filter((a) => a.active !== false));
-        setHealthStatus("ok");
-        setHealthNote(
-          data.storageMode ? `Online (${data.storageMode})` : "Backend online"
-        );
       })
       .catch(() => {
-        if (!active) return;
-        setHealthStatus("error");
-        setHealthNote("Backend offline");
+        // Keep clinic directory visible even when live schedule is unavailable
       });
 
     return () => {
       active = false;
-      echoWsRef.current?.close();
     };
   }, []);
 
-  const badgeTone = (state: CheckState) => {
-    switch (state) {
-      case "ok":
-        return "border-emerald-200 bg-emerald-50 text-emerald-800";
-      case "error":
-        return "border-red-200 bg-red-50 text-red-800";
-      case "checking":
-        return "border-amber-200 bg-amber-50 text-amber-800";
-      default:
-        return "border-slate-200 bg-slate-50 text-slate-700";
-    }
-  };
-
   return (
-    <main className="min-h-dvh overflow-x-hidden bg-gradient-to-b from-sky-50 via-white to-slate-50 pb-[env(safe-area-inset-bottom)] text-slate-900">
-      {/* Top Header */}
-      <header className="sticky top-0 z-30 border-b border-sky-100 bg-white/90 pt-[env(safe-area-inset-top)] backdrop-blur">
-        <div className="mx-auto flex min-h-[72px] max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-8">
-          <Link
-            to="/"
-            className="flex shrink-0 items-center"
-            aria-label="Aanya Winter Care home"
-          >
-            <BrandLogo />
-          </Link>
-
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-bold text-amber-900">
-              Demo data
-            </span>
-            <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-sky-50 border border-sky-200 px-3 py-1.5 text-xs font-semibold text-sky-800">
-              <Clock className="h-3.5 w-3.5" />
-              Mon–Sat, 10:30 AM – 6:00 PM IST
+    <div className="min-h-dvh overflow-x-hidden bg-[#F4F7F5] pb-[env(safe-area-inset-bottom)] text-[#0F172A]">
+      {/* Sticky 52px Top Command Header */}
+      <TopCommandHeader
+        subtitle="Winter Care Clinic"
+        rightSlot={
+          <>
+            <span className="clinic-mono hidden items-center gap-1.5 border border-[#D2DDD6] bg-[#F4F7F5] px-2.5 py-1 text-[11px] font-medium text-[#475569] lg:inline-flex">
+              <Clock size={12} weight="regular" aria-hidden="true" />
+              IST 10:30–18:00
             </span>
             <Link
               to="/dashboard"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-sky-700 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-sm transition hover:bg-sky-800"
+              className="ghost-button h-8 border-[#0F172A] px-3 text-[11.5px]"
             >
-              <LayoutDashboard className="h-4 w-4" />
-              Staff Dashboard
+              <span>Staff View</span>
+              <ArrowRight size={13} aria-hidden="true" />
             </Link>
-          </div>
-        </div>
-      </header>
+          </>
+        }
+      />
 
-      {/* Main Content */}
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-8 space-y-5">
-        {/* Mandatory Medical Disclaimer Banner */}
-        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs sm:text-sm font-semibold text-amber-950 flex items-center gap-2.5">
-          <AlertCircle className="h-5 w-5 shrink-0 text-amber-700" />
-          <span>This is not medical advice. In an emergency call 112.</span>
-        </div>
-
-        {/* Two-Column Phone-Friendly Grid */}
-        <div className="grid gap-6 lg:grid-cols-[1.25fr_0.75fr] items-start">
-          {/* Left: Voice & Text Receptionist */}
-          <section aria-label="Talk to Aanya">
-            <AnayaReceptionistPanel />
-          </section>
-
-          {/* Right: Clinic Info, Doctors, Emergency, Advisories & Diagnostics */}
-          <aside className="space-y-4">
-            {/* Clinic Details */}
-            <div className="rounded-2xl border border-sky-100 bg-white p-5 shadow-sm">
-              <h2 className="text-base font-extrabold text-slate-900">
-                Aanya Winter Care Clinic
-              </h2>
-              <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-600">
-                <MapPin className="h-4 w-4 text-sky-700 shrink-0" />
-                Delhi Winter Care OPD • Mon–Sat, 10:30 AM – 6:00 PM IST
-              </p>
-
-              {/* Emergency Numbers */}
-              <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3.5">
-                <p className="text-xs font-extrabold uppercase tracking-wide text-red-900">
-                  24/7 Emergency Contacts
-                </p>
-                <div className="mt-2 grid grid-cols-2 gap-2 text-xs font-bold text-red-800">
-                  <a
-                    href="tel:112"
-                    className="inline-flex items-center gap-1 hover:underline"
-                  >
-                    <Phone className="h-3.5 w-3.5" /> National: 112 / 108
-                  </a>
-                  <a
-                    href="tel:08448025624"
-                    className="inline-flex items-center gap-1 hover:underline"
-                  >
-                    <Phone className="h-3.5 w-3.5" /> Helpline: 08448025624
-                  </a>
-                  <a
-                    href="tel:09350538741"
-                    className="inline-flex items-center gap-1 hover:underline"
-                  >
-                    <Phone className="h-3.5 w-3.5" /> Ambulance: 09350538741
-                  </a>
-                  <a
-                    href="tel:01122811700"
-                    className="inline-flex items-center gap-1 hover:underline"
-                  >
-                    <Phone className="h-3.5 w-3.5" /> Desk: 011-22811700
-                  </a>
-                </div>
-              </div>
-            </div>
-
-            {/* Our Doctors */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center gap-2 mb-3">
-                <Stethoscope className="h-5 w-5 text-sky-700" />
-                <h2 className="text-base font-extrabold text-slate-900">
-                  Clinic Doctors Today
-                </h2>
-              </div>
-              {doctors.length === 0 ? (
-                <div className="space-y-2 text-xs text-slate-600">
-                  <p className="font-semibold text-slate-800">
-                    Dr. Ambuj Garg — General Medicine
-                  </p>
-                  <p className="font-semibold text-slate-800">
-                    Dr. Neeraj Jain — Pulmonology
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {doctors.map((doc) => (
-                    <div
-                      key={doc.doctorId}
-                      className="rounded-xl border border-slate-100 bg-slate-50 p-3"
-                    >
-                      <p className="text-sm font-bold text-slate-900">
-                        {doc.name}
-                      </p>
-                      <p className="text-xs font-semibold text-sky-700">
-                        {doc.specialty} • {doc.room}
-                      </p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {doc.opdHours}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Winter Advisories */}
-            {advisories.length > 0 && (
-              <div className="rounded-2xl border border-sky-100 bg-white p-5 shadow-sm">
-                <div className="flex items-center gap-2 mb-3">
-                  <Snowflake className="h-5 w-5 text-sky-700" />
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    Winter Safety Tips
-                  </h2>
-                </div>
-                <div className="space-y-2.5">
-                  {advisories.slice(0, 3).map((adv) => (
-                    <div
-                      key={adv.advisoryId}
-                      className="rounded-xl bg-sky-50/70 border border-sky-100 p-3"
-                    >
-                      <p className="text-xs font-extrabold text-sky-900">
-                        {adv.title}
-                      </p>
-                      <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                        {adv.message}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Phase 1 System Check (Health + WebSocket Echo) */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-sky-700" />
-                  <h2 className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-                    Connection Check
-                  </h2>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void runHealthCheck()}
-                    disabled={healthStatus === "checking"}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                  >
-                    Health
-                  </button>
-                  <button
-                    type="button"
-                    onClick={runWsEchoTest}
-                    disabled={echoStatus === "checking"}
-                    className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100 disabled:opacity-50"
-                  >
-                    WS Echo
-                  </button>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] font-semibold">
-                <div
-                  className={`rounded-lg border px-2.5 py-1.5 truncate ${badgeTone(
-                    healthStatus
-                  )}`}
-                  title={healthNote}
-                >
-                  API: {healthNote}
-                </div>
-                <div
-                  className={`rounded-lg border px-2.5 py-1.5 truncate ${badgeTone(
-                    echoStatus
-                  )}`}
-                  title={echoNote}
-                >
-                  WS: {echoNote}
-                </div>
-              </div>
-            </div>
-          </aside>
+      {/* Slim Medical Disclaimer Strip */}
+      <div className="border-b border-[#D2DDD6] bg-[#FFFBEB]">
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 border-l-[3px] border-l-[#D97706] px-4 py-2 sm:px-6">
+          <p className="flex items-center gap-2 text-[12px] font-medium text-[#92400E]">
+            <Warning
+              size={14}
+              weight="fill"
+              className="shrink-0 text-[#D97706]"
+              aria-hidden="true"
+            />
+            <span>This is not medical advice. In an emergency call 112.</span>
+          </p>
+          <a
+            href="tel:112"
+            className="inline-flex h-6 items-center gap-1.5 bg-[#B91C1C] px-2.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-white transition-colors hover:bg-[#991B1B]"
+          >
+            <Phone size={11} weight="fill" aria-hidden="true" />
+            <span className="clinic-mono">Call 112</span>
+          </a>
         </div>
       </div>
-    </main>
+
+      {/* Main 12-Column Swiss Hairline Workspace */}
+      <PageTransition>
+        <main className="mx-auto max-w-[1400px] px-4 py-5 sm:px-6">
+          <div className="grid border border-[#D2DDD6] bg-white lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
+            {/* Left Primary Column — Aanya Voice & Text Console */}
+            <section
+              aria-label="Talk to Aanya"
+              className="border-b border-[#D2DDD6] lg:border-b-0 lg:border-r"
+            >
+              <AnayaReceptionistPanel />
+            </section>
+
+            {/* Right Intelligence Rail — Stacked Hairline Panels */}
+            <aside className="flex flex-col divide-y divide-[#D2DDD6] bg-white">
+              {/* Panel 1: Clinic & 24/7 Emergency Contacts */}
+              <GsapStaggerGroup className="p-4">
+                <div data-stagger-item>
+                  <p className="clinic-section-kicker">Clinic Information</p>
+                  <h2 className="mt-1 text-[14px] font-semibold text-[#0F172A]">
+                    Aanya Winter Care Clinic
+                  </h2>
+                  <p className="mt-1 flex items-center gap-1.5 text-[12px] text-[#475569]">
+                    <MapPin
+                      size={13}
+                      weight="regular"
+                      className="shrink-0 text-[#15803D]"
+                      aria-hidden="true"
+                    />
+                    <span>Mon–Sat, 10:30 AM – 6:00 PM IST</span>
+                  </p>
+                </div>
+
+                <div data-stagger-item className="mt-4">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="clinic-section-kicker text-[#B91C1C]">
+                      24/7 Emergency Lines
+                    </span>
+                    <span className="clinic-mono text-[10px] font-medium text-[#B91C1C]">
+                      DIRECT DIAL
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 border-l border-t border-[#D2DDD6]">
+                    {EMERGENCY_LINES.map((line) => (
+                      <a
+                        key={line.number}
+                        href={`tel:${line.number}`}
+                        className="group border-b border-r border-[#D2DDD6] border-l-[2px] border-l-[#B91C1C]/75 bg-[#FEF2F2]/40 px-2.5 py-2 transition-colors hover:bg-[#FEF2F2]"
+                      >
+                        <span className="block text-[10.5px] font-medium uppercase tracking-[0.04em] text-[#64748B]">
+                          {line.label}
+                        </span>
+                        <span className="clinic-mono mt-0.5 flex items-center gap-1 text-[12px] font-semibold text-[#B91C1C] group-hover:underline">
+                          <Phone size={11} weight="fill" aria-hidden="true" />
+                          {line.display}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              </GsapStaggerGroup>
+
+              {/* Panel 2: Doctors On Duty Today */}
+              <div className="p-4">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Stethoscope
+                      size={14}
+                      weight="regular"
+                      className="text-[#15803D]"
+                      aria-hidden="true"
+                    />
+                    <h2 className="clinic-section-kicker">Doctors On Duty</h2>
+                  </div>
+                  <span className="clinic-mono text-[11px] text-[#64748B]">
+                    {doctors.length || 2} ACTIVE
+                  </span>
+                </div>
+
+                {doctors.length === 0 ? (
+                  <div className="divide-y divide-[#D2DDD6] border border-[#D2DDD6]">
+                    <div className="flex items-center justify-between px-3 py-2">
+                      <div>
+                        <p className="text-[12.5px] font-semibold text-[#0F172A]">
+                          Dr. Ambuj Garg
+                        </p>
+                        <p className="text-[11px] text-[#475569]">
+                          General Medicine
+                        </p>
+                      </div>
+                      <LivePulseSquare colorClass="bg-[#15803D]" active />
+                    </div>
+                    <div className="flex items-center justify-between px-3 py-2">
+                      <div>
+                        <p className="text-[12.5px] font-semibold text-[#0F172A]">
+                          Dr. Neeraj Jain
+                        </p>
+                        <p className="text-[11px] text-[#475569]">
+                          Pulmonology
+                        </p>
+                      </div>
+                      <LivePulseSquare colorClass="bg-[#15803D]" active />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#D2DDD6] border border-[#D2DDD6]">
+                    {doctors.map((doc) => (
+                      <div
+                        key={doc.doctorId}
+                        className="flex items-start justify-between gap-2 px-3 py-2.5 transition-colors hover:bg-[#F4F7F5]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[12.5px] font-semibold text-[#0F172A]">
+                            {doc.name}
+                          </p>
+                          <p className="text-[11px] font-medium text-[#15803D]">
+                            {doc.specialty} · {doc.room}
+                          </p>
+                          <p className="clinic-mono mt-0.5 text-[10.5px] text-[#64748B]">
+                            {doc.opdHours}
+                          </p>
+                        </div>
+                        <LivePulseSquare
+                          colorClass="bg-[#15803D]"
+                          active
+                          className="mt-1.5"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Panel 3: Winter Safety Advisories */}
+              {advisories.length > 0 && (
+                <div className="p-4">
+                  <div className="mb-2.5 flex items-center gap-1.5">
+                    <Snowflake
+                      size={14}
+                      weight="regular"
+                      className="text-[#15803D]"
+                      aria-hidden="true"
+                    />
+                    <h2 className="clinic-section-kicker">
+                      Winter Safety Tips
+                    </h2>
+                  </div>
+                  <div className="divide-y divide-[#D2DDD6] border border-[#D2DDD6]">
+                    {advisories.slice(0, 3).map((adv) => (
+                      <div
+                        key={adv.advisoryId}
+                        className="border-l-[2px] border-l-[#15803D] bg-[#F8FBF9] px-3 py-2"
+                      >
+                        <p className="text-[12px] font-semibold text-[#0F172A]">
+                          {adv.title}
+                        </p>
+                        <p className="mt-0.5 text-[11.5px] leading-[1.45] text-[#475569]">
+                          {adv.message}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
+        </main>
+      </PageTransition>
+    </div>
   );
 }
