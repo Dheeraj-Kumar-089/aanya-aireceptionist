@@ -120,7 +120,7 @@ export function createAiService(
 
     const preferredDate = /\b(tomorrow|kal)\b|कल/i.test(text)
       ? "tomorrow"
-      : "today";
+      : session.suggestedNextDate || "today";
 
     const wantsSlotOrBooking =
       /\b(book|appointment|slot|doctor|see a doctor|visit|morning|afternoon|yes|confirm|first|second|pehla|doosra|dusra|haan|ha|theek|ok|okay|kar do|milna|11:30|2:30|10:30|4:00|5:00)\b|अपॉइंटमेंट|डॉक्टर|स्लॉट|हाँ|हां|पहला|दूसरा|बुक|मिलना/i.test(
@@ -206,6 +206,7 @@ export function createAiService(
       toolCalls.push({ tool: "findSlots", result: availability });
 
       if (availability.clinicClosed) {
+        session.suggestedNextDate = availability.nextOpenDate;
         return {
           reply: isHindi
             ? `रविवार को ओपीडी बंद रहती है। क्या मैं सोमवार ${availability.nextOpenDate} के लिए सुबह का स्लॉट देख लूँ?`
@@ -214,6 +215,7 @@ export function createAiService(
           escalated: false,
         };
       }
+      session.suggestedNextDate = null;
 
       const topTwo = availability.availableSlots.slice(0, 2);
       session.offeredSlots = topTwo;
@@ -284,9 +286,18 @@ export function createAiService(
 
     extractCallerDetails(session, cleanMessage);
 
-    const detectedLang =
-      language && language !== "auto" ? language : detectLanguage(cleanMessage);
-    session.language = detectedLang;
+    const prevLanguage = session.language;
+    if (language === "hi-IN" || language === "en-IN") {
+      session.language = language;
+    } else {
+      const hasLatinWords = /[a-zA-Z]{2,}/.test(cleanMessage);
+      const guessed = detectLanguage(cleanMessage);
+      if (guessed === "hi-IN") {
+        session.language = "hi-IN";
+      } else if (hasLatinWords) {
+        session.language = "en-IN";
+      }
+    }
     session.messages.push({ role: "user", text: cleanMessage });
 
     if (!session.callStartedLogged) {
@@ -370,10 +381,17 @@ export function createAiService(
     let result;
     if (config.AI_PROVIDER === "bedrock") {
       const plainTools = createPlainClinicTools(clinicService, session);
+      let systemPrompt = buildAanyaSystemPrompt(session.language);
+      if (prevLanguage && prevLanguage !== session.language) {
+        systemPrompt +=
+          session.language === "hi-IN"
+            ? "\n\nIMPORTANT LANGUAGE SWITCH: The caller just switched to Hindi. Ignore the language of earlier turns and reply ONLY in Hindi (Devanagari script) right now."
+            : "\n\nIMPORTANT LANGUAGE SWITCH: The caller just switched to English. Ignore the language of earlier turns and reply ONLY in Indian English right now.";
+      }
       result = await runAgent({
         messages: session.messages,
         tools: plainTools,
-        systemPrompt: buildAanyaSystemPrompt(),
+        systemPrompt,
         onSentence,
         onToolStart,
         cancelSignal,

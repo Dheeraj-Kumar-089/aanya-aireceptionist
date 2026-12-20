@@ -142,6 +142,20 @@ export async function resolveCallback(
   );
 }
 
+/** Cleanly end an active call session (used on New Call / unload). */
+export async function endCallSession(callId: string): Promise<void> {
+  if (!callId) return;
+  try {
+    await fetch(`${API_BASE_URL}/api/calls/${encodeURIComponent(callId)}/end`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      keepalive: true,
+    });
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
 /** Fetch a prebuilt audio clip (e.g. emergency 112 or filler MP3). */
 export async function fetchPrebuiltClip(
   clipKey: string

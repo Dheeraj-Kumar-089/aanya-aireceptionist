@@ -177,8 +177,24 @@ export function parseSlotId(slotId) {
   return { doctorId, startTime };
 }
 
+const STALE_ACTIVE_CALL_MS = 3 * 60 * 1000;
+
 export function createClinicService(repo) {
   const activeCalls = new Map();
+
+  function pruneStaleActiveCalls(maxAgeMs = STALE_ACTIVE_CALL_MS) {
+    const cutoff = Date.now() - Math.max(0, maxAgeMs);
+    const prunedIds = [];
+    for (const [id, call] of activeCalls.entries()) {
+      const ts = Date.parse(call.updatedAt || call.startedAt || "") || 0;
+      if (maxAgeMs === 0 || ts <= cutoff) {
+        activeCalls.delete(id);
+        prunedIds.push(id);
+        eventBus.emitEvent("call:updated", { ...call, status: "ENDED" });
+      }
+    }
+    return prunedIds;
+  }
 
   function upsertActiveCall({
     callId,
@@ -620,7 +636,75 @@ export function createClinicService(repo) {
     return { success: true, callId: id, log: entry };
   }
 
+  async function endCall(callId) {
+    if (!callId) return { success: false, error: "callId is required." };
+    const active = activeCalls.get(callId);
+    activeCalls.delete(callId);
+    eventBus.emitEvent("call:updated", {
+      ...(active || { callId }),
+      callId,
+      status: "ENDED",
+    });
+
+    const existing = await repo.getCallLog(callId);
+    if (!existing) {
+      return { success: true, callId, updated: false };
+    }
+    if (existing.outcome !== "IN_PROGRESS") {
+      return { success: true, callId, updated: false, log: existing };
+    }
+
+    const now = new Date().toISOString();
+    const updated = {
+      ...existing,
+      outcome: "INFO",
+      endedAt: existing.endedAt || now,
+      summary: existing.summary || existing.symptoms || "Session closed",
+      callbackNeeded: false,
+      updatedAt: now,
+    };
+    await repo.saveCallLog(updated);
+    eventBus.emitEvent("call:logged", updated);
+    return { success: true, callId, updated: true, log: updated };
+  }
+
+  async function cleanupStaleCalls({ maxAgeMinutes = 0 } = {}) {
+    const maxAgeMs = Math.max(0, Number(maxAgeMinutes) || 0) * 60 * 1000;
+    const prunedActiveIds = pruneStaleActiveCalls(maxAgeMs);
+
+    const inProgressLogs = await repo.listCallLogs({ outcome: "IN_PROGRESS" });
+    const cutoff = Date.now() - maxAgeMs;
+    const clearedCallIds = [];
+    const now = new Date().toISOString();
+
+    for (const log of inProgressLogs) {
+      const ts = Date.parse(log.updatedAt || log.startedAt || log.createdAt || "") || 0;
+      if (maxAgeMs === 0 || ts <= cutoff) {
+        const updated = {
+          ...log,
+          outcome: "INFO",
+          endedAt: log.endedAt || now,
+          summary: log.summary || log.symptoms || "Stale session cleared",
+          callbackNeeded: false,
+          updatedAt: now,
+        };
+        await repo.saveCallLog(updated);
+        eventBus.emitEvent("call:logged", updated);
+        eventBus.emitEvent("call:updated", { callId: log.callId, status: "ENDED" });
+        clearedCallIds.push(log.callId);
+      }
+    }
+
+    return {
+      success: true,
+      clearedActiveCalls: prunedActiveIds.length,
+      clearedLogs: clearedCallIds.length,
+      clearedCallIds,
+    };
+  }
+
   async function getDashboardData() {
+    pruneStaleActiveCalls();
     const [doctors, bookings, callLogs, advisories] = await Promise.all([
       repo.listDoctors(),
       repo.listBookings(),
@@ -652,6 +736,8 @@ export function createClinicService(repo) {
     escalateEmergency,
     logCall,
     upsertActiveCall,
+    endCall,
+    cleanupStaleCalls,
     markCallDisconnected,
     acknowledgeCallback,
     acknowledgeAlert,

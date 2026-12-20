@@ -118,10 +118,16 @@ export function useAanyaVoice({
   // Refs prevent stale closures inside AudioWorklet / audio event callbacks
   const isListeningRef = useRef(false);
   const isSpeakingRef = useRef(false);
+  const partialTranscriptRef = useRef("");
+  const prevLanguageRef = useRef<VoiceLanguage>(language);
   const autoRestartOnBargeInRef = useRef(autoRestartOnBargeIn);
   const voiceModeRef = useRef<VoicePipelineMode>("aws-ws");
   const startListeningRef = useRef<() => Promise<void>>(async () => {});
   const stopListeningRef = useRef<() => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    partialTranscriptRef.current = partialTranscript;
+  }, [partialTranscript]);
 
   useEffect(() => {
     autoRestartOnBargeInRef.current = autoRestartOnBargeIn;
@@ -750,6 +756,31 @@ export function useAanyaVoice({
   useEffect(() => {
     stopListeningRef.current = stopListening;
   }, [stopListening]);
+
+  // If the caller switches language mid-call while the mic is live, update WS / restart stream cleanly.
+  useEffect(() => {
+    if (prevLanguageRef.current === language) return;
+    prevLanguageRef.current = language;
+    if (!isListeningRef.current) return;
+
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (!partialTranscriptRef.current.trim()) {
+        cleanupCapture();
+        closeActiveSocket();
+        void startListeningRef.current();
+      } else {
+        ws.send(JSON.stringify({ type: "set_language", language }));
+      }
+      return;
+    }
+
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      startBrowserSpeechFallback();
+    }
+  }, [cleanupCapture, closeActiveSocket, language, startBrowserSpeechFallback]);
 
   useEffect(() => {
     return () => {

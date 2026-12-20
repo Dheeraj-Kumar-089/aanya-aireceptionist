@@ -197,7 +197,7 @@ const POST_HINDI_NEGATION_PATTERN =
 const CLAUSE_SPLIT_REGEX = /[,.;!?।]|\b(?:but|however|lekin|par|magar)\b|लेकिन|पर|मगर/i;
 
 const HINDI_CUES_REGEX =
-  /[\u0900-\u097F]|\b(?:namaste|bukhar|khansi|zukam|jukam|dard|saans|seene|chhati|behosh|mera|mujhe|umar|saal|haan|nahi|theek|aaj|kal|subah|shaam|madad|jaldi|doctor se|milna|karna|kar do|kijiye|hont|honth|daura|khoon|khudkushi)\b/i;
+  /[\u0900-\u097F]|\b(?:namaste|namaskar|bukhar|khansi|zukam|jukam|dard|saans|seene|chhati|behosh|mera|meri|mujhe|umar|saal|haan|nahi|nahin|theek|aaj|kal|subah|shaam|dopahar|madad|jaldi|doctor se|milna|karna|kar do|kijiye|hont|honth|daura|khoon|khudkushi|naam|hai|hoon|hu|chahiye|samay|baje|kya|batao|bataiye|kripya|tabiyat|bimar|kaise|kaun|bhejo)\b/i;
 
 export function normalizeText(text = "") {
   return String(text || "")

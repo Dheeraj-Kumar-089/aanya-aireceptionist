@@ -4,13 +4,122 @@ import { config } from "../config/config.js";
 import { createBedrockClient, getAiAwsClientConfig } from "../config/db.js";
 import { BEDROCK_TOOL_CONFIG, buildStrandsTools } from "../tools/clinicTools.js";
 
+const THINKING_BLOCK_REGEX = /<(thinking|reasoning|thought)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const UNCLOSED_THINKING_REGEX = /<(thinking|reasoning|thought)\b[^>]*>[\s\S]*$/gi;
+const STRAY_THINKING_TAG_REGEX = /<\/?(thinking|reasoning|thought)\b[^>]*>/gi;
+
 export function sanitizeSpokenText(text = "") {
   return String(text || "")
+    .replace(THINKING_BLOCK_REGEX, " ")
+    .replace(UNCLOSED_THINKING_REGEX, " ")
+    .replace(STRAY_THINKING_TAG_REGEX, " ")
     .replace(/\*\*/g, "")
     .replace(/[`#]/g, "")
     .replace(/^\s*[-*•]\s+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const OPEN_TAGS = ["<thinking", "<reasoning", "<thought"];
+const CLOSE_TAGS = ["</thinking>", "</reasoning>", "</thought>"];
+
+function findTrailingTagPrefixLength(str, candidates) {
+  const lower = str.toLowerCase();
+  const maxCheck = Math.min(lower.length, 15);
+  for (let len = maxCheck; len >= 1; len -= 1) {
+    const suffix = lower.slice(-len);
+    if (candidates.some((tag) => tag.startsWith(suffix))) {
+      return len;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Stateful streaming filter that drops <thinking>...</thinking> (and <reasoning>/<thought>)
+ * spans before text reaches sentence splitting or Polly TTS.
+ */
+export function createThinkingTagFilter() {
+  let buffer = "";
+  let insideTag = null;
+
+  function processChunk(delta = "") {
+    if (!delta) return "";
+    buffer += String(delta);
+    let output = "";
+
+    while (buffer.length > 0) {
+      if (insideTag) {
+        const closeTag = `</${insideTag}>`;
+        const lower = buffer.toLowerCase();
+        const closeIdx = lower.indexOf(closeTag);
+        if (closeIdx !== -1) {
+          buffer = buffer.slice(closeIdx + closeTag.length);
+          insideTag = null;
+          continue;
+        }
+        const keepLen = findTrailingTagPrefixLength(buffer, [closeTag]);
+        buffer = keepLen > 0 ? buffer.slice(buffer.length - keepLen) : "";
+        break;
+      }
+
+      const lower = buffer.toLowerCase();
+      let earliestIdx = -1;
+      let earliestTag = null;
+
+      for (const prefix of OPEN_TAGS) {
+        const idx = lower.indexOf(prefix);
+        if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+          const after = lower[idx + prefix.length];
+          if (after === ">" || after === " " || after === "\n" || after === "\t") {
+            earliestIdx = idx;
+            earliestTag = prefix.slice(1);
+          }
+        }
+      }
+
+      if (earliestIdx !== -1) {
+        output += buffer.slice(0, earliestIdx);
+        const tagEndIdx = buffer.indexOf(">", earliestIdx);
+        if (tagEndIdx !== -1) {
+          buffer = buffer.slice(tagEndIdx + 1);
+          insideTag = earliestTag;
+          continue;
+        }
+        buffer = buffer.slice(earliestIdx);
+        break;
+      }
+
+      const holdLen = findTrailingTagPrefixLength(buffer, [
+        ...OPEN_TAGS.map((t) => `${t}>`),
+        ...CLOSE_TAGS,
+      ]);
+      if (holdLen > 0) {
+        output += buffer.slice(0, buffer.length - holdLen);
+        buffer = buffer.slice(buffer.length - holdLen);
+        break;
+      }
+
+      output += buffer;
+      buffer = "";
+    }
+
+    return output.replace(STRAY_THINKING_TAG_REGEX, "");
+  }
+
+  function flush() {
+    if (insideTag) {
+      buffer = "";
+      return "";
+    }
+    const remaining = buffer;
+    buffer = "";
+    return remaining
+      .replace(UNCLOSED_THINKING_REGEX, "")
+      .replace(STRAY_THINKING_TAG_REGEX, "");
+  }
+
+  return { processChunk, flush };
 }
 
 function getGuardrailConfig() {
@@ -96,6 +205,7 @@ async function runStrandsAdapter({
 
   let sentenceBuffer = "";
   let fullText = "";
+  const thinkingFilter = createThinkingTagFilter();
 
   for await (const event of agent.stream(latestUserText, { cancelSignal })) {
     if (
@@ -103,7 +213,9 @@ async function runStrandsAdapter({
       event.event?.type === "modelContentBlockDeltaEvent" &&
       event.event.delta?.type === "textDelta"
     ) {
-      const delta = event.event.delta.text || "";
+      const rawDelta = event.event.delta.text || "";
+      const delta = thinkingFilter.processChunk(rawDelta);
+      if (!delta) continue;
       fullText += delta;
       sentenceBuffer += delta;
       const split = splitCompleteSentences(sentenceBuffer);
@@ -112,6 +224,12 @@ async function runStrandsAdapter({
         await onSentence?.(s);
       }
     }
+  }
+
+  const filterTail = thinkingFilter.flush();
+  if (filterTail) {
+    fullText += filterTail;
+    sentenceBuffer += filterTail;
   }
 
   if (sentenceBuffer.trim()) {
@@ -211,6 +329,7 @@ async function runConverseStreamAdapter({
     const activeToolBuffers = new Map();
     let sentenceBuffer = "";
     let stepText = "";
+    const thinkingFilter = createThinkingTagFilter();
 
     for await (const event of respStream.stream || []) {
       if (cancelSignal?.aborted) break;
@@ -221,7 +340,10 @@ async function runConverseStreamAdapter({
         activeToolBuffers.set(idx, { toolUseId, name, inputJson: "" });
         await onToolStart?.(name);
       } else if (event.contentBlockDelta?.delta?.text) {
-        const deltaText = event.contentBlockDelta.delta.text;
+        const deltaText = thinkingFilter.processChunk(
+          event.contentBlockDelta.delta.text
+        );
+        if (!deltaText) continue;
         stepText += deltaText;
         sentenceBuffer += deltaText;
         const split = splitCompleteSentences(sentenceBuffer);
@@ -255,6 +377,12 @@ async function runConverseStreamAdapter({
           activeToolBuffers.delete(idx);
         }
       }
+    }
+
+    const filterTail = thinkingFilter.flush();
+    if (filterTail) {
+      stepText += filterTail;
+      sentenceBuffer += filterTail;
     }
 
     if (stepText.trim()) {

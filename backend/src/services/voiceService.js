@@ -86,8 +86,15 @@ export function createVoiceService({
       }
     }
 
+    const finalText = finalParts.join(" ").trim();
+    if ((!language || language === "auto") && detectedLanguage !== "hi-IN") {
+      if (detectLanguage(finalText) === "hi-IN") {
+        detectedLanguage = "hi-IN";
+      }
+    }
+
     return {
-      text: finalParts.join(" ").trim(),
+      text: finalText,
       language: detectedLanguage,
       sttMs: Math.max(1, Math.round(performance.now() - started)),
       provider: "transcribe-streaming",
@@ -169,7 +176,7 @@ export function createVoiceService({
       `CALL-${randomUUID().slice(0, 8).toUpperCase()}`;
     const wsMode = reqUrl.searchParams.get("mode") || "voice";
     let sessionId = initialSessionId;
-    let language = reqUrl.searchParams.get("language") || "en-IN";
+    let language = reqUrl.searchParams.get("language") || "auto";
     let closed = false;
     let interrupted = false;
     let turnResolved = false;
@@ -220,6 +227,15 @@ export function createVoiceService({
       }
     }
 
+    function resolveTurnLanguage(modeLang, transcribeLang, text = "") {
+      if (modeLang === "hi-IN") return "hi-IN";
+      if (modeLang === "en-IN") return "en-IN";
+      if (transcribeLang === "hi-IN" || detectLanguage(text) === "hi-IN") {
+        return "hi-IN";
+      }
+      return "en-IN";
+    }
+
     async function startTranscribeSession() {
       streamStartedAt = performance.now();
       const client = transcribeClientFactory();
@@ -252,8 +268,7 @@ export function createVoiceService({
             if (!text.trim()) continue;
 
             if (result.IsPartial) {
-              const langGuess =
-                language === "auto" ? detectLanguage(text) : detectedLang;
+              const langGuess = resolveTurnLanguage(language, detectedLang, text);
               sendJson({ type: "partial", text, language: langGuess });
               sendJson({ type: "transcript_partial", text, language: langGuess });
               eventBus.emitEvent("transcript_partial", {
@@ -332,17 +347,22 @@ export function createVoiceService({
 
         if (!closed && !interrupted && finalParts.length > 0) {
           const fullTranscript = finalParts.join(" ").trim();
+          const turnLanguage = resolveTurnLanguage(
+            language,
+            detectedLang,
+            fullTranscript
+          );
           const sttMs = Math.max(1, Math.round(performance.now() - streamStartedAt));
           sendJson({
             type: "transcript",
             text: fullTranscript,
-            language: detectedLang,
+            language: turnLanguage,
             sttMs,
           });
           sendJson({
             type: "transcript_final",
             text: fullTranscript,
-            language: detectedLang,
+            language: turnLanguage,
             sttMs,
           });
 
@@ -350,16 +370,21 @@ export function createVoiceService({
           const chatResult = await aiService.processChat({
             sessionId,
             message: fullTranscript,
-            language: language === "auto" ? detectLanguage(fullTranscript) : detectedLang,
+            language: turnLanguage,
             sttMs,
             cancelSignal: activeAbort.signal,
             onToolStart: async () => {
-              const clipKey =
-                detectedLang === "hi-IN" ? "filler_hi" : "filler_en";
+              const activeLang = resolveTurnLanguage(
+                language,
+                turnLanguage,
+                fullTranscript
+              );
+              const clipKey = activeLang === "hi-IN" ? "filler_hi" : "filler_en";
               const filler = await ttsService.getPrebuiltClip(clipKey);
               if (filler?.audioBase64 || filler?.audioUrl) {
                 sendJson({
                   type: "filler",
+                  language: activeLang,
                   audioBase64: filler.audioBase64 || null,
                   audioUrl: filler.audioUrl || null,
                   audioContentType: "audio/mpeg",
@@ -367,15 +392,21 @@ export function createVoiceService({
               }
             },
             onSentence: async (sentence) => {
+              const ttsLang = resolveTurnLanguage(
+                language,
+                turnLanguage,
+                sentence
+              );
               const chunkTts = await ttsService.synthesizeSpeech({
                 text: sentence,
-                language: detectedLang,
+                language: ttsLang,
               });
               totalPollyMs += chunkTts.pollyMs ?? chunkTts.ttsMs ?? 0;
               if (chunkTts.audioBase64) {
                 sendJson({
                   type: "audio_chunk",
                   text: sentence,
+                  language: ttsLang,
                   audioBase64: chunkTts.audioBase64,
                   audioContentType: chunkTts.contentType,
                 });
@@ -385,7 +416,7 @@ export function createVoiceService({
 
           const tts = await ttsService.synthesizeSpeech({
             text: chatResult.reply,
-            language: chatResult.language,
+            language: chatResult.language || turnLanguage,
           });
           const pollyMs = totalPollyMs || tts.pollyMs || tts.ttsMs;
           turnResolved = true;
@@ -453,6 +484,9 @@ export function createVoiceService({
             transcribePromise = startTranscribeSession();
           }
           sendJson({ type: "ready", sessionId, language, mode: wsMode });
+        } else if (msg.type === "set_language" && msg.language) {
+          language = msg.language;
+          sendJson({ type: "language_updated", sessionId, language });
         } else if (msg.type === "stop") {
           endInput();
         } else if (msg.type === "text_turn" && msg.text) {

@@ -20,6 +20,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import {
+  endCallSession,
   fetchPrebuiltClip,
   sendChatMessage,
   type Booking,
@@ -144,9 +145,9 @@ export function AnayaReceptionistPanel({
   onClose?: () => void;
   compact?: boolean;
 }) {
-  const [language, setLanguage] = useState<VoiceLanguage>("en-IN");
+  const [language, setLanguage] = useState<VoiceLanguage>("auto");
   const [messages, setMessages] = useState<ChatMessage[]>([
-    getInitialGreeting("en-IN"),
+    getInitialGreeting("auto"),
   ]);
   const [inputText, setInputText] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -404,6 +405,9 @@ export function AnayaReceptionistPanel({
   const handleReset = useCallback(() => {
     stopListening();
     stopSpeaking();
+    if (sessionId) {
+      void endCallSession(sessionId);
+    }
     setSessionId(null);
     setMessages([getInitialGreeting(language)]);
     setInputText("");
@@ -413,7 +417,7 @@ export function AnayaReceptionistPanel({
     setTelemetry(null);
     setSafetyCheck({ status: "clear" });
     setIsSending(false);
-  }, [language, stopListening, stopSpeaking]);
+  }, [language, sessionId, stopListening, stopSpeaking]);
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => {
@@ -488,7 +492,7 @@ export function AnayaReceptionistPanel({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {/* English / हिन्दी Toggle */}
+          {/* Auto / English / हिन्दी Toggle */}
           <div
             role="group"
             aria-label="Choose voice language"
@@ -496,8 +500,20 @@ export function AnayaReceptionistPanel({
           >
             <button
               type="button"
+              onClick={() => handleLanguageChange("auto")}
+              disabled={isBusy}
+              className={`rounded-lg px-2 py-1.5 transition ${
+                language === "auto"
+                  ? "bg-slate-800 text-white shadow-sm"
+                  : "text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Auto
+            </button>
+            <button
+              type="button"
               onClick={() => handleLanguageChange("en-IN")}
-              disabled={isListening || isBusy}
+              disabled={isBusy}
               className={`rounded-lg px-2.5 py-1.5 transition ${
                 language === "en-IN"
                   ? "bg-sky-700 text-white shadow-sm"
@@ -509,7 +525,7 @@ export function AnayaReceptionistPanel({
             <button
               type="button"
               onClick={() => handleLanguageChange("hi-IN")}
-              disabled={isListening || isBusy}
+              disabled={isBusy}
               className={`rounded-lg px-2.5 py-1.5 transition ${
                 language === "hi-IN"
                   ? "bg-orange-600 text-white shadow-sm"

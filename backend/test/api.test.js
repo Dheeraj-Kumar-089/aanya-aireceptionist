@@ -145,6 +145,18 @@ test("HTTP API supports English & Hindi booking flows, emergency triage, alert a
   assert.equal(turn1.escalated, false);
   assert.equal(turn1.language, "en-IN");
 
+  if (/closed on Sundays/i.test(turn1.reply)) {
+    const mondaySlots = await fetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId: turn1.sessionId,
+        message: "Yes, please check Monday slots.",
+      }),
+    }).then((r) => r.json());
+    assert.match(mondaySlots.reply, /openings|slot/i);
+  }
+
   const turn2 = await fetch(`${baseUrl}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -180,6 +192,18 @@ test("HTTP API supports English & Hindi booking flows, emergency triage, alert a
   assert.equal(hiTurn1.language, "hi-IN");
   assert.equal(hiTurn1.escalated, false);
   assert.equal(hiTurn1.safetyCheck.status, "clear");
+
+  if (/रविवार को ओपीडी बंद/.test(hiTurn1.reply)) {
+    const mondayHindi = await fetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId: hiTurn1.sessionId,
+        message: "हाँ कल का स्लॉट देख लीजिए",
+      }),
+    }).then((r) => r.json());
+    assert.equal(mondayHindi.language, "hi-IN");
+  }
 
   const hiTurn2 = await fetch(`${baseUrl}/api/chat`, {
     method: "POST",
@@ -242,4 +266,130 @@ test("HTTP API supports English & Hindi booking flows, emergency triage, alert a
     body: JSON.stringify({ bookingId: "AANYA-TEST", message: "Reminder 30m before" }),
   });
   assert.equal(remRes.status, 200);
+});
+
+test("Agent strips <thinking> tags from streamed sentences and final spoken replies", async () => {
+  const { createThinkingTagFilter, runAgent, sanitizeSpokenText } = await import(
+    "../src/agent/runAgent.js"
+  );
+
+  // Unit check on chunk-split thinking blocks
+  const filter = createThinkingTagFilter();
+  const chunks = [
+    "<thin",
+    "king>I need the caller phone number.",
+    " Should ask politely.</thin",
+    "king> Can you please share your phone number?",
+  ];
+  let out = chunks.map((c) => filter.processChunk(c)).join("") + filter.flush();
+  assert.equal(out.trim(), "Can you please share your phone number?");
+
+  assert.equal(
+    sanitizeSpokenText(
+      "<thinking>Internal reasoning.</thinking> Hello! <thought>extra</thought> How are you?"
+    ),
+    "Hello! How are you?"
+  );
+
+  // Mocked Bedrock ConverseStream emitting <thinking>...</thinking> before reply
+  const streamedSentences = [];
+  const fakeBedrock = () => ({
+    async send() {
+      return {
+        stream: (async function* () {
+          yield {
+            contentBlockDelta: {
+              delta: {
+                text: "<thinking>I need caller phone number. Let me ask.</thinking> ",
+              },
+            },
+          };
+          yield {
+            contentBlockDelta: {
+              delta: { text: "Please share your 10-digit phone number." },
+            },
+          };
+        })(),
+      };
+    },
+  });
+
+  const res = await runAgent({
+    messages: [{ role: "user", text: "Book an appointment" }],
+    tools: {},
+    systemPrompt: "You are Aanya.",
+    agentMode: "converse",
+    bedrockClientFactory: fakeBedrock,
+    onSentence: (s) => streamedSentences.push(s),
+  });
+
+  assert.equal(streamedSentences.length, 1);
+  assert.equal(streamedSentences[0], "Please share your 10-digit phone number.");
+  assert.equal(res.reply, "Please share your 10-digit phone number.");
+  assert.equal(res.reply.includes("thinking"), false);
+});
+
+test("Mid-conversation Hindi toggle & stale IN_PROGRESS call cleanup work cleanly", async (t) => {
+  const { buildAanyaSystemPrompt } = await import("../src/services/aanyaPrompt.js");
+  assert.match(
+    buildAanyaSystemPrompt("hi-IN"),
+    /ACTIVE CALLER LANGUAGE: Hindi \(hi-IN\)/
+  );
+
+  const { server, wss, baseUrl } = await startServer();
+  t.after(() => {
+    wss.close();
+    server.close();
+  });
+
+  // Start in auto/English, then switch mid-call to hi-IN
+  const t1 = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      language: "auto",
+      message: "Hello, I want to check doctor availability",
+    }),
+  }).then((r) => r.json());
+  assert.equal(t1.language, "en-IN");
+
+  const t2 = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sessionId: t1.sessionId,
+      language: "hi-IN",
+      message: "Please tell me in Hindi",
+    }),
+  }).then((r) => r.json());
+  assert.equal(t2.language, "hi-IN");
+  assert.match(t2.reply, /[\u0900-\u097F]/);
+
+  // Start another IN_PROGRESS call and verify cleanup-stale clears activeCalls + IN_PROGRESS log
+  const stale = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      language: "auto",
+      message: "the law.",
+    }),
+  }).then((r) => r.json());
+
+  const dashBefore = await fetch(`${baseUrl}/api/dashboard`).then((r) => r.json());
+  assert.ok(dashBefore.activeCalls.some((c) => c.callId === stale.sessionId));
+
+  const cleanupRes = await fetch(`${baseUrl}/api/calls/cleanup-stale`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ maxAgeMinutes: 0 }),
+  }).then((r) => r.json());
+  assert.equal(cleanupRes.success, true);
+  assert.ok(cleanupRes.clearedLogs >= 1);
+
+  const dashAfter = await fetch(`${baseUrl}/api/dashboard`).then((r) => r.json());
+  assert.equal(dashAfter.activeCalls.length, 0);
+  assert.equal(
+    dashAfter.callLogs.some((c) => c.outcome === "IN_PROGRESS"),
+    false
+  );
 });

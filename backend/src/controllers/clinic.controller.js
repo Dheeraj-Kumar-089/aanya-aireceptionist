@@ -116,6 +116,26 @@ export async function handleCallbackResolved(req, res, next) {
   }
 }
 
+export async function handleEndCall(req, res, next) {
+  try {
+    const { callId } = req.params;
+    const result = await clinicService.endCall(callId);
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function handleCleanupStaleCalls(req, res, next) {
+  try {
+    const { maxAgeMinutes = 0 } = req.body || {};
+    const result = await clinicService.cleanupStaleCalls({ maxAgeMinutes });
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function handleAcknowledgeAlert(req, res, next) {
   try {
     const { id } = req.params;
