@@ -7,11 +7,13 @@ import { notifySnsEmergency } from "../services/tier2Hooks.js";
  * Plain framework-independent clinic tool functions (Phase 4).
  */
 export function createPlainClinicTools(clinicService, sessionContext = {}) {
-  async function findSlots({ department, date, symptom } = {}) {
+  async function findSlots({ department, date, symptom, doctorName } = {}) {
     const resolvedDept =
-      department || (symptom ? routeDepartment(symptom).department : undefined);
+      department ||
+      (!doctorName && symptom ? routeDepartment(symptom).department : undefined);
     const res = await clinicService.checkAvailability({
       department: resolvedDept,
+      doctorName,
       symptom,
       date: date || "today",
     });
@@ -63,7 +65,38 @@ export function createPlainClinicTools(clinicService, sessionContext = {}) {
     symptomsSummary,
     language,
   }) {
-    const finalPatientName = String(patientName || sessionContext.patientName || "").trim();
+    const doctorsList = await clinicService.listDoctors().catch(() => []);
+    const matchesAnyDoctor = (nameCandidate) => {
+      const cleaned = norm(nameCandidate).replace(/^dr\s+/, "");
+      if (!cleaned) return false;
+      if (/^(रोहित|प्रिया|अंबुज|नीरज)(\s+(वर्मा|शर्मा|गर्ग|जैन))?$/.test(String(nameCandidate).trim())) {
+        return true;
+      }
+      return doctorsList.some((d) => {
+        const docBase = norm(d.name).replace(/^dr\s+/, "");
+        const docFirst = docBase.split(" ")[0];
+        return cleaned === docBase || (cleaned.length >= 4 && cleaned === docFirst);
+      });
+    };
+
+    const rawPassedName = String(patientName || "").trim();
+    const sessionCallerName = String(sessionContext.patientName || "").trim();
+
+    let finalPatientName = rawPassedName || sessionCallerName;
+    if (matchesAnyDoctor(finalPatientName)) {
+      if (sessionCallerName && !matchesAnyDoctor(sessionCallerName)) {
+        // Guard: caller asked for "Dr. X's slot", never overwrite patient name with the doctor's name
+        finalPatientName = sessionCallerName;
+      } else {
+        return {
+          success: false,
+          missingField: "patientName",
+          error:
+            "That is a clinic doctor's name, not the caller's name. Politely ask the caller for their own full name before booking.",
+        };
+      }
+    }
+
     if (!finalPatientName) {
       return {
         success: false,
@@ -72,6 +105,14 @@ export function createPlainClinicTools(clinicService, sessionContext = {}) {
           "Caller name is missing. Ask ONLY for the caller's full name before calling bookSlot again. Do NOT re-ask for doctor or slot time.",
       };
     }
+
+    const phoneDigits = String(phone || "").replace(/\D/g, "");
+    const normalizedPhone =
+      phoneDigits.length === 12 && phoneDigits.startsWith("91")
+        ? phoneDigits.slice(2)
+        : phoneDigits.length === 10
+        ? phoneDigits
+        : sessionContext.phone || phone || "Not provided";
 
     let resolvedSlotId = slotId ? String(slotId).trim() : "";
     let resolvedDoctorId = doctorId;
@@ -154,7 +195,7 @@ export function createPlainClinicTools(clinicService, sessionContext = {}) {
       doctorId: resolvedDoctorId,
       slotTime: resolvedStartTime,
       patientName: finalPatientName,
-      phone: phone || sessionContext.phone || "Not provided",
+      phone: normalizedPhone,
       age: age ?? sessionContext.age,
       symptomsSummary: symptomsSummary || sessionContext.symptoms || "Winter OPD consultation",
       language: language || sessionContext.language || "en-IN",
@@ -231,22 +272,24 @@ export function buildStrandsTools(plainTools, { onToolCall } = {}) {
     tool({
       name: "findSlots",
       description:
-        "Find available doctor consultation slots from DynamoDB by department ('General Medicine' or 'Pulmonology') and optional date ('today', 'tomorrow', or YYYY-MM-DD).",
+        "Find available doctor consultation slots by department ('General Medicine', 'Pulmonology', or 'Geriatric Care'), optional doctorName, optional symptom, and optional date ('today', 'tomorrow', or YYYY-MM-DD).",
       inputSchema: z.object({
-        slotId: z
+        department: z
           .string()
           .optional()
-          .describe("Exact slotId copied verbatim from findSlots, e.g. 'DOC-PRIYA#2026-12-21T11:30:00+05:30'."),
-        doctorId: z.string().optional(),
-        doctorName: z.string().optional(),
-        slotTime: z.string().optional(),
-        displayTime: z.string().optional(),
-        date: z.string().optional(),
-        patientName: z.string(),
-        phone: z.string().optional(),
-        age: z.number().optional(),
-        symptomsSummary: z.string().optional(),
-        language: z.string().optional(),
+          .describe("Clinic department: 'General Medicine', 'Pulmonology', or 'Geriatric Care'."),
+        doctorName: z
+          .string()
+          .optional()
+          .describe("Optional specific doctor name if requested (e.g. 'Dr. Rohit Verma', 'Dr. Priya Sharma')."),
+        date: z
+          .string()
+          .optional()
+          .describe("Preferred date: 'today', 'tomorrow', or YYYY-MM-DD."),
+        symptom: z
+          .string()
+          .optional()
+          .describe("Brief symptom description to help route to the right doctor."),
       }),
       callback: wrap("findSlots", plainTools.findSlots),
     }),
@@ -296,26 +339,28 @@ export const BEDROCK_TOOL_CONFIG = {
           "Find available doctor consultation slots by department ('General Medicine' or 'Pulmonology'), optional symptom, and optional date ('today', 'tomorrow', or YYYY-MM-DD).",
         inputSchema: {
           json: {
-          type: "object",
-          properties: {
-            slotId: {
-              type: "string",
-              description:
-                "Exact slotId copied verbatim from findSlots (e.g. 'DOC-PRIYA#2026-12-21T11:30:00+05:30').",
+            type: "object",
+            properties: {
+              department: {
+                type: "string",
+                description:
+                  "Clinic department: 'General Medicine', 'Pulmonology', or 'Geriatric Care'.",
+              },
+              doctorName: {
+                type: "string",
+                description:
+                  "Optional specific doctor name if requested (e.g. 'Dr. Rohit Verma', 'Dr. Priya Sharma').",
+              },
+              date: {
+                type: "string",
+                description: "Preferred date: 'today', 'tomorrow', or YYYY-MM-DD.",
+              },
+              symptom: {
+                type: "string",
+                description: "Brief symptom description to help route to the right doctor.",
+              },
             },
-            doctorId: { type: "string" },
-            doctorName: { type: "string" },
-            slotTime: { type: "string" },
-            displayTime: { type: "string" },
-            date: { type: "string" },
-            patientName: { type: "string" },
-            phone: { type: "string" },
-            age: { type: "number" },
-            symptomsSummary: { type: "string" },
-            language: { type: "string" },
           },
-          required: ["patientName"],
-        },
         },
       },
     },

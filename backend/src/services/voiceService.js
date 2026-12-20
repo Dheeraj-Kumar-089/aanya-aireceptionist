@@ -181,12 +181,33 @@ export function createVoiceService({
     let interrupted = false;
     let turnResolved = false;
     let hasUserAudio = false;
+    let latestPartial = "";
+    let stopTimer = null;
     let streamStartedAt = performance.now();
     let activeAbort = new AbortController();
 
     const audioQueue = [];
     let notifyQueue = null;
     let inputEnded = false;
+
+    function clearStopTimer() {
+      if (stopTimer !== null) {
+        clearTimeout(stopTimer);
+        stopTimer = null;
+      }
+    }
+
+    function withTimeout(promise, ms, label) {
+      let timer = null;
+      return Promise.race([
+        promise.finally(() => {
+          if (timer !== null) clearTimeout(timer);
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+        }),
+      ]);
+    }
 
     function pushAudio(chunk) {
       hasUserAudio = true;
@@ -230,10 +251,136 @@ export function createVoiceService({
     function resolveTurnLanguage(modeLang, transcribeLang, text = "") {
       if (modeLang === "hi-IN") return "hi-IN";
       if (modeLang === "en-IN") return "en-IN";
-      if (transcribeLang === "hi-IN" || detectLanguage(text) === "hi-IN") {
+      const str = String(text || "");
+      if (/[\u0900-\u097F]/.test(str)) return "hi-IN";
+      const hindiCueCount = (
+        str.match(
+          /\b(mujhe|mera|meri|mere|bukhar|khansi|zukam|jukam|dard|saans|seene|chhati|behosh|namaste|namaskar|hai|hoon|hu|haan|nahi|nahin|aaj|kal|subah|shaam|dopahar|batao|bataiye|kripya|chahiye|samay|baje|kya|kaise|kaun|bhejo|karna|kar do|kijiye|milna|tabiyat|bimar|theek|umar|saal|naam)\b/gi
+        ) || []
+      ).length;
+      const englishGrammarCount = (
+        str.match(
+          /\b(can|could|you|give|me|list|show|tell|please|would|want|need|what|when|which|have|week|whole|bullet|points|switch|available|open|for|with|and|the|are|is|there|my)\b/gi
+        ) || []
+      ).length;
+      if (englishGrammarCount >= 2 && englishGrammarCount > hindiCueCount) {
+        return "en-IN";
+      }
+      if (transcribeLang === "hi-IN" || detectLanguage(str) === "hi-IN") {
         return "hi-IN";
       }
       return "en-IN";
+    }
+
+    async function finalizeTurn(rawTranscript, detectedLang) {
+      if (closed || interrupted || turnResolved) return;
+      clearStopTimer();
+      const fullTranscript = String(rawTranscript || "").trim();
+      if (!fullTranscript) {
+        turnResolved = true;
+        sendJson({ type: "no_speech", sessionId });
+        return;
+      }
+
+      turnResolved = true;
+      const turnLanguage = resolveTurnLanguage(
+        language,
+        detectedLang,
+        fullTranscript
+      );
+      const sttMs = Math.max(1, Math.round(performance.now() - streamStartedAt));
+      sendJson({
+        type: "transcript",
+        text: fullTranscript,
+        language: turnLanguage,
+        sttMs,
+      });
+      sendJson({
+        type: "transcript_final",
+        text: fullTranscript,
+        language: turnLanguage,
+        sttMs,
+      });
+
+      try {
+        const chatResult = await withTimeout(
+          aiService.processChat({
+            sessionId,
+            message: fullTranscript,
+            language: turnLanguage,
+            sttMs,
+            cancelSignal: activeAbort.signal,
+            onToolStart: async () => {
+              if (closed || interrupted) return;
+              const activeLang = resolveTurnLanguage(
+                language,
+                turnLanguage,
+                fullTranscript
+              );
+              const clipKey = activeLang === "hi-IN" ? "filler_hi" : "filler_en";
+              const filler = await ttsService.getPrebuiltClip(clipKey);
+              if (filler?.audioBase64 || filler?.audioUrl) {
+                sendJson({
+                  type: "filler",
+                  language: activeLang,
+                  audioBase64: filler.audioBase64 || null,
+                  audioUrl: filler.audioUrl || null,
+                  audioContentType: "audio/mpeg",
+                });
+              }
+            },
+          }),
+          15000,
+          "Agent response"
+        );
+
+        if (closed || interrupted) return;
+
+        // Synthesize final reply ONCE (prevents double Polly latency)
+        const tts = await withTimeout(
+          ttsService.synthesizeSpeech({
+            text: chatResult.reply,
+            language: chatResult.language || turnLanguage,
+          }),
+          6000,
+          "Speech synthesis"
+        ).catch(() => ({
+          provider: "browser-fallback",
+          audioBase64: null,
+          contentType: "audio/mpeg",
+          ttsMs: 0,
+          pollyMs: 0,
+        }));
+
+        if (closed || interrupted) return;
+
+        const pollyMs = tts.pollyMs || tts.ttsMs || 0;
+        sendJson({
+          type: "response",
+          transcript: fullTranscript,
+          ...chatResult,
+          ttsProvider: tts.provider,
+          audioBase64: tts.audioBase64,
+          audioContentType: tts.contentType,
+          telemetry: {
+            ...chatResult.telemetry,
+            sttMs,
+            ttsMs: pollyMs,
+            pollyMs,
+          },
+        });
+      } catch (err) {
+        if (!closed && !interrupted) {
+          sendJson({
+            type: "turn_error",
+            sessionId,
+            message:
+              err?.message?.includes("timed out")
+                ? "That took too long. Please tap to talk again."
+                : "Could not finish your request. Please try again.",
+          });
+        }
+      }
     }
 
     async function startTranscribeSession() {
@@ -254,12 +401,16 @@ export function createVoiceService({
       }
 
       try {
-        const resp = await client.send(new StartStreamTranscriptionCommand(params));
+        const resp = await withTimeout(
+          client.send(new StartStreamTranscriptionCommand(params)),
+          10000,
+          "Transcribe connection"
+        );
         const finalParts = [];
         let detectedLang = language === "hi-IN" ? "hi-IN" : "en-IN";
 
         for await (const event of resp.TranscriptResultStream || []) {
-          if (closed || interrupted) break;
+          if (closed || interrupted || turnResolved) break;
           const results = event.TranscriptEvent?.Transcript?.Results || [];
 
           for (const result of results) {
@@ -268,6 +419,7 @@ export function createVoiceService({
             if (!text.trim()) continue;
 
             if (result.IsPartial) {
+              latestPartial = text.trim();
               const langGuess = resolveTurnLanguage(language, detectedLang, text);
               sendJson({ type: "partial", text, language: langGuess });
               sendJson({ type: "transcript_partial", text, language: langGuess });
@@ -282,6 +434,7 @@ export function createVoiceService({
               if (guard.triggered) {
                 interrupted = true;
                 turnResolved = true;
+                clearStopTimer();
                 activeAbort.abort();
                 endInput();
 
@@ -345,104 +498,23 @@ export function createVoiceService({
           }
         }
 
-        if (!closed && !interrupted && finalParts.length > 0) {
-          const fullTranscript = finalParts.join(" ").trim();
-          const turnLanguage = resolveTurnLanguage(
-            language,
-            detectedLang,
-            fullTranscript
-          );
-          const sttMs = Math.max(1, Math.round(performance.now() - streamStartedAt));
-          sendJson({
-            type: "transcript",
-            text: fullTranscript,
-            language: turnLanguage,
-            sttMs,
-          });
-          sendJson({
-            type: "transcript_final",
-            text: fullTranscript,
-            language: turnLanguage,
-            sttMs,
-          });
-
-          let totalPollyMs = 0;
-          const chatResult = await aiService.processChat({
-            sessionId,
-            message: fullTranscript,
-            language: turnLanguage,
-            sttMs,
-            cancelSignal: activeAbort.signal,
-            onToolStart: async () => {
-              const activeLang = resolveTurnLanguage(
-                language,
-                turnLanguage,
-                fullTranscript
-              );
-              const clipKey = activeLang === "hi-IN" ? "filler_hi" : "filler_en";
-              const filler = await ttsService.getPrebuiltClip(clipKey);
-              if (filler?.audioBase64 || filler?.audioUrl) {
-                sendJson({
-                  type: "filler",
-                  language: activeLang,
-                  audioBase64: filler.audioBase64 || null,
-                  audioUrl: filler.audioUrl || null,
-                  audioContentType: "audio/mpeg",
-                });
-              }
-            },
-            onSentence: async (sentence) => {
-              const ttsLang = resolveTurnLanguage(
-                language,
-                turnLanguage,
-                sentence
-              );
-              const chunkTts = await ttsService.synthesizeSpeech({
-                text: sentence,
-                language: ttsLang,
-              });
-              totalPollyMs += chunkTts.pollyMs ?? chunkTts.ttsMs ?? 0;
-              if (chunkTts.audioBase64) {
-                sendJson({
-                  type: "audio_chunk",
-                  text: sentence,
-                  language: ttsLang,
-                  audioBase64: chunkTts.audioBase64,
-                  audioContentType: chunkTts.contentType,
-                });
-              }
-            },
-          });
-
-          const tts = await ttsService.synthesizeSpeech({
-            text: chatResult.reply,
-            language: chatResult.language || turnLanguage,
-          });
-          const pollyMs = totalPollyMs || tts.pollyMs || tts.ttsMs;
-          turnResolved = true;
-
-          sendJson({
-            type: "response",
-            transcript: fullTranscript,
-            ...chatResult,
-            ttsProvider: tts.provider,
-            audioBase64: tts.audioBase64,
-            audioContentType: tts.contentType,
-            telemetry: {
-              ...chatResult.telemetry,
-              sttMs,
-              ttsMs: pollyMs,
-              pollyMs,
-            },
-          });
+        if (!closed && !interrupted && !turnResolved) {
+          const fallbackText =
+            finalParts.join(" ").trim() || latestPartial.trim();
+          await finalizeTurn(fallbackText, detectedLang);
         }
       } catch (err) {
-        if (!closed && !interrupted) {
-          sendJson({
-            type: "stt_unavailable",
-            fallback: "wav_or_speech_recognition",
-            reason: err?.name || err?.message || "Transcribe stream unavailable",
-          });
+        clearStopTimer();
+        if (!closed && !interrupted && !turnResolved) {
+          if (latestPartial.trim()) {
+            await finalizeTurn(latestPartial.trim(), language);
+          } else {
+            sendJson({
+              type: "stt_unavailable",
+              fallback: "wav_or_speech_recognition",
+              reason: err?.name || err?.message || "Transcribe stream unavailable",
+            });
+          }
         }
       }
     }
@@ -489,6 +561,20 @@ export function createVoiceService({
           sendJson({ type: "language_updated", sessionId, language });
         } else if (msg.type === "stop") {
           endInput();
+          // Safety net: if Transcribe doesn't finalize shortly after stop, proceed with latest partial or emit no_speech
+          clearStopTimer();
+          stopTimer = setTimeout(() => {
+            if (!closed && !interrupted && !turnResolved) {
+              void finalizeTurn(latestPartial, language);
+            }
+          }, 1800);
+        } else if (msg.type === "cancel") {
+          interrupted = true;
+          turnResolved = true;
+          clearStopTimer();
+          activeAbort.abort();
+          endInput();
+          sendJson({ type: "cancelled", sessionId });
         } else if (msg.type === "text_turn" && msg.text) {
           turnResolved = true;
         }
@@ -506,6 +592,7 @@ export function createVoiceService({
 
     ws.on("close", async () => {
       closed = true;
+      clearStopTimer();
       activeAbort.abort();
       endInput();
       if (hasUserAudio && !turnResolved) {

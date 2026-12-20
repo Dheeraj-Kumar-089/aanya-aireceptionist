@@ -45,27 +45,80 @@ function createSessionStore() {
   };
 }
 
-function extractCallerDetails(session, text) {
-  const enName = text.match(
-    /\b(?:i am|i'm|my name is|this is|name is)\s+([a-zA-Z]{2,20})/i
-  );
-  const hiRomanName = text.match(
-    /\b(?:mera naam|naam)\s+([a-zA-Z]{2,20})(?:\s+hai)?/i
-  );
-  const hiDevanagariName = text.match(/(?:मेरा नाम|नाम)\s+([^\s,।!?]{2,20})/);
+const KNOWN_DOCTOR_NAME_PATTERNS = [
+  /\b(?:dr\.?\s*)?ambuj(?:\s+garg)?\b/i,
+  /\b(?:dr\.?\s*)?neeraj(?:\s+jain)?\b/i,
+  /\b(?:dr\.?\s*)?priya(?:\s+sharma)?\b/i,
+  /\b(?:dr\.?\s*)?rohit(?:\s+verma)?\b/i,
+  /रोहित\s*(?:वर्मा)?/,
+  /प्रिया\s*(?:शर्मा)?/,
+  /अंबुज\s*(?:गर्ग)?/,
+  /नीरज\s*(?:जैन)?/,
+];
 
-  if (enName) session.patientName = enName[1];
-  else if (hiRomanName) session.patientName = hiRomanName[1];
-  else if (hiDevanagariName) session.patientName = hiDevanagariName[1];
+export function isDoctorName(candidate = "") {
+  const cleaned = String(candidate || "").trim();
+  if (!cleaned) return false;
+  return KNOWN_DOCTOR_NAME_PATTERNS.some((re) => re.test(cleaned));
+}
+
+function cleanCapturedName(raw = "") {
+  return String(raw || "")
+    .replace(/\b(?:and|my|phone|number|no|is|are|so|please|aur|mera|meri|hai|hoon|hu|नहीं|सो|और|मेरा|मेरी|है|फ़ोन|फोन|नंबर)\b.*$/i, "")
+    .replace(/^[,.\s]+|[,.\s]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractPhoneDigits(text = "") {
+  const str = String(text || "");
+  // Match 10 digits with optional +91 prefix and optional hyphens, spaces, or dots (e.g. 738-4315-318, 738-431-5318)
+  const candidates = str.match(/(?:\+?91[\s.-]?)?(?:\d[\s.-]?){9}\d/g) || [];
+  for (const raw of candidates) {
+    const digits = raw.replace(/\D/g, "");
+    const tenDigits = digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits;
+    if (tenDigits.length === 10) {
+      return tenDigits;
+    }
+  }
+  return null;
+}
+
+export function extractCallerDetails(session, text) {
+  const raw = String(text || "");
+
+  const enNameMatch = raw.match(
+    /\b(?:my name is|name is|i am|i'm|this is)\s+([a-zA-Z]+(?:\s+[a-zA-Z]+){0,2})/i
+  );
+  const hiRomanMatch = raw.match(
+    /\b(?:mera naam|naam)\s+([a-zA-Z]+(?:\s+[a-zA-Z]+){0,2})/i
+  );
+  const hiDevanagariMatch = raw.match(
+    /(?:मेरा नाम|नाम)\s+([^\s,।!?]+(?:\s+[^\s,।!?]+){0,2})/
+  );
+
+  let candidateName = "";
+  if (enNameMatch) candidateName = cleanCapturedName(enNameMatch[1]);
+  else if (hiRomanMatch) candidateName = cleanCapturedName(hiRomanMatch[1]);
+  else if (hiDevanagariMatch) candidateName = cleanCapturedName(hiDevanagariMatch[1]);
+
+  if (
+    candidateName &&
+    candidateName.length >= 2 &&
+    !isDoctorName(candidateName) &&
+    !/^(caller|patient|doctor|dr|sir|madam|ji|रोल|नंबर|फ़ोन|फोन)$/i.test(candidateName)
+  ) {
+    session.patientName = candidateName;
+  }
 
   const ageMatch =
-    text.match(/\b(\d{1,3})\s*(?:years?|yrs?|old|saal|साल)\b/i) ||
-    text.match(/\b(?:umar|age|उम्र)\s*(?:is|hai|:)?\s*(\d{1,3})\b/i) ||
-    text.match(/,\s*(\d{2})\b/);
+    raw.match(/\b(\d{1,3})\s*(?:years?|yrs?|old|saal|साल)\b/i) ||
+    raw.match(/\b(?:umar|age|उम्र)\s*(?:is|hai|:)?\s*(\d{1,3})\b/i) ||
+    raw.match(/,\s*(\d{2})\b/);
   if (ageMatch) session.age = Number(ageMatch[1]);
 
-  const phoneMatch = text.match(/\b(\d{10})\b/);
-  if (phoneMatch) session.phone = phoneMatch[1];
+  const phone = extractPhoneDigits(raw);
+  if (phone) session.phone = phone;
 }
 
 export function createAiService(
@@ -290,10 +343,27 @@ export function createAiService(
     if (language === "hi-IN" || language === "en-IN") {
       session.language = language;
     } else {
+      const hasDevanagari = /[\u0900-\u097F]/.test(cleanMessage);
       const hasLatinWords = /[a-zA-Z]{2,}/.test(cleanMessage);
       const guessed = detectLanguage(cleanMessage);
-      if (guessed === "hi-IN") {
+      if (hasDevanagari) {
         session.language = "hi-IN";
+      } else if (guessed === "hi-IN" && hasLatinWords) {
+        // Only override Hinglish -> English when pure English grammar dominates Hindi cues
+        const hindiCueCount = (
+          cleanMessage.match(
+            /\b(mujhe|mera|meri|mere|bukhar|khansi|zukam|jukam|dard|saans|seene|chhati|behosh|namaste|namaskar|hai|hoon|hu|haan|nahi|nahin|aaj|kal|subah|shaam|dopahar|batao|bataiye|kripya|chahiye|samay|baje|kya|kaise|kaun|bhejo|karna|kar do|kijiye|milna|tabiyat|bimar|theek|umar|saal|naam)\b/gi
+          ) || []
+        ).length;
+        const englishGrammarCount = (
+          cleanMessage.match(
+            /\b(can|could|you|give|me|list|show|tell|please|would|want|need|what|when|which|have|week|whole|bullet|points|switch|available|open|for|with|and|the|are|is|there|my)\b/gi
+          ) || []
+        ).length;
+        session.language =
+          englishGrammarCount >= 2 && englishGrammarCount > hindiCueCount
+            ? "en-IN"
+            : "hi-IN";
       } else if (hasLatinWords) {
         session.language = "en-IN";
       }
@@ -382,11 +452,27 @@ export function createAiService(
     if (config.AI_PROVIDER === "bedrock") {
       const plainTools = createPlainClinicTools(clinicService, session);
       let systemPrompt = buildAanyaSystemPrompt(session.language);
-      if (prevLanguage && prevLanguage !== session.language) {
+
+      // Inject collected caller details so Aanya never forgets name/phone across turns or language switches
+      const knownLines = [
+        `Caller Name: ${session.patientName ? session.patientName : "NOT YET PROVIDED"}`,
+        `Caller Phone: ${session.phone ? session.phone : "NOT YET PROVIDED"}`,
+        session.age ? `Caller Age: ${session.age}` : null,
+        session.symptoms ? `Reported Symptoms: ${session.symptoms}` : null,
+        session.bookingId ? `Already Booked Ref: ${session.bookingId}` : null,
+      ].filter(Boolean);
+      systemPrompt += `\n\nKNOWN CALLER DETAILS (DO NOT RE-ASK FOR PROVIDED VALUES):\n${knownLines.map((l) => `- ${l}`).join("\n")}`;
+
+      const hasOppositeHistory = session.messages.slice(0, -1).some((m) =>
+        session.language === "en-IN"
+          ? /[\u0900-\u097F]/.test(m.text || "")
+          : /[a-zA-Z]{4,}/.test(m.text || "")
+      );
+      if ((prevLanguage && prevLanguage !== session.language) || hasOppositeHistory) {
         systemPrompt +=
           session.language === "hi-IN"
-            ? "\n\nIMPORTANT LANGUAGE SWITCH: The caller just switched to Hindi. Ignore the language of earlier turns and reply ONLY in Hindi (Devanagari script) right now."
-            : "\n\nIMPORTANT LANGUAGE SWITCH: The caller just switched to English. Ignore the language of earlier turns and reply ONLY in Indian English right now.";
+            ? "\n\nCRITICAL LANGUAGE OVERRIDE: Earlier turns contain another language. You MUST reply ONLY in Hindi (Devanagari script) right now. Do NOT use English sentences."
+            : "\n\nCRITICAL LANGUAGE OVERRIDE: Earlier turns contain Hindi or another language. You MUST reply ONLY in Indian English right now. Do NOT output any Devanagari/Hindi words.";
       }
       result = await runAgent({
         messages: session.messages,

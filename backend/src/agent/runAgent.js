@@ -13,9 +13,14 @@ export function sanitizeSpokenText(text = "") {
     .replace(THINKING_BLOCK_REGEX, " ")
     .replace(UNCLOSED_THINKING_REGEX, " ")
     .replace(STRAY_THINKING_TAG_REGEX, " ")
+    // Strip leaked internal slot IDs / ISO timestamps (e.g. DOC-PRIYA#2026-12-21T10:30:00+05:30)
+    .replace(/(?:स्लॉट\s*आईडी|slot\s*id)\s*[:\-]?\s*[^\s,;।]+/gi, " ")
+    .replace(/\bDOC-[A-Z]+[#-]?\d{4}-\d{2}-\d{2}T[\d:+-]*/gi, " ")
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?\b/g, " ")
     .replace(/\*\*/g, "")
     .replace(/[`#]/g, "")
     .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/\s+([,.;!?।])/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -182,8 +187,8 @@ async function runStrandsAdapter({
           },
         }
       : {}),
-    maxTokens: 250,
-    temperature: 0.3,
+    maxTokens: 320,
+    temperature: 0.25,
     stream: true,
     ...(getGuardrailConfig() ? { guardrailConfig: getGuardrailConfig() } : {}),
   });
@@ -284,7 +289,7 @@ async function runConverseStreamAdapter({
       system: [{ text: systemPrompt }],
       messages: conversation,
       toolConfig: BEDROCK_TOOL_CONFIG,
-      inferenceConfig: { maxTokens: 250, temperature: 0.3 },
+      inferenceConfig: { maxTokens: 320, temperature: 0.25 },
       ...(guardrailConfig ? { guardrailConfig } : {}),
     };
 
