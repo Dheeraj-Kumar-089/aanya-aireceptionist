@@ -66,12 +66,7 @@ export function TopCommandHeader({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="hidden clinic-badge border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E] sm:inline-flex">
-            Demo Data
-          </span>
-          {rightSlot}
-        </div>
+        <div className="flex items-center gap-2">{rightSlot}</div>
       </div>
 
       {/* Mobile compact route bar */}

@@ -11,7 +11,6 @@ import {
   MicrophoneSlash,
   PaperPlaneRight,
   Phone,
-  ShieldCheck,
   ShieldWarning,
   SpeakerHigh,
   SpeakerSlash,
@@ -41,7 +40,6 @@ import {
 import type {
   ChatApiResponse,
   ChatToolCallSummary,
-  SafetyCheckStatus,
   VoiceLanguage,
 } from "@/types/triage";
 
@@ -153,9 +151,6 @@ export function AnayaReceptionistPanel({
   const [emergencyInfo, setEmergencyInfo] = useState<EmergencyContacts | null>(
     null
   );
-  const [safetyCheck, setSafetyCheck] = useState<SafetyCheckStatus>({
-    status: "clear",
-  });
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isLocked = Boolean(emergencyInfo);
@@ -170,17 +165,6 @@ export function AnayaReceptionistPanel({
       }
 
       const escalated = Boolean(res.escalated || res.isInterrupt);
-      if (res.safetyCheck) {
-        setSafetyCheck(
-          escalated
-            ? { ...res.safetyCheck, status: "emergency" }
-            : res.safetyCheck
-        );
-      } else if (escalated) {
-        setSafetyCheck({ status: "emergency" });
-      } else {
-        setSafetyCheck({ status: "clear" });
-      }
 
       if (res.booking) {
         setLatestBooking(res.booking);
@@ -406,7 +390,6 @@ export function AnayaReceptionistPanel({
     setError(null);
     setLatestBooking(null);
     setEmergencyInfo(null);
-    setSafetyCheck({ status: "clear" });
     setIsSending(false);
   }, [language, sessionId, stopListening, stopSpeaking]);
 
@@ -461,8 +444,6 @@ export function AnayaReceptionistPanel({
         squareClass: "bg-[#15803D]",
         pulse: false,
       };
-
-  const redFlagTriggered = safetyCheck.status === "emergency" || isLocked;
 
   return (
     <div
@@ -553,26 +534,10 @@ export function AnayaReceptionistPanel({
         </div>
       </div>
 
-      {/* Patient Safety Status Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D2DDD6] bg-[#F4F7F5] px-4 py-1.5">
+      {/* Guidance Strip */}
+      <div className="border-b border-[#D2DDD6] bg-[#F4F7F5] px-4 py-1.5">
         <span className="text-[11px] text-[#475569]">
           Speak naturally in English or हिन्दी to check symptoms or book a visit.
-        </span>
-
-        <span
-          aria-live="polite"
-          className={`clinic-badge py-[1px] ${
-            redFlagTriggered
-              ? "border-[#B91C1C]/50 bg-[#FEF2F2] text-[#B91C1C]"
-              : "border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D]"
-          }`}
-        >
-          {redFlagTriggered ? (
-            <ShieldWarning size={13} weight="bold" aria-hidden="true" />
-          ) : (
-            <ShieldCheck size={13} weight="bold" aria-hidden="true" />
-          )}
-          {redFlagTriggered ? "Emergency alert active" : "Safety check: Clear"}
         </span>
       </div>
 
