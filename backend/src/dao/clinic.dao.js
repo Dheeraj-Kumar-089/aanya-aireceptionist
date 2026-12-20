@@ -170,6 +170,12 @@ export function createDynamoDao() {
       );
       return { ok: true, booking };
     } catch (err) {
+      console.error("[bookSlotAndSaveBooking] tx failed", {
+        targetSlotId,
+        name: err.name,
+        message: err.message,
+        reasons: err.CancellationReasons,
+      });
       if (
         err.name === "TransactionCanceledException" ||
         err.name === "ConditionalCheckFailedException"

@@ -411,11 +411,19 @@ export function createClinicService(repo) {
       .slice(0, 8)
       .toUpperCase();
 
+    const parsedTime = new Date(resolvedStartTime);
+    if (Number.isNaN(parsedTime.getTime())) {
+      return {
+        success: false,
+        error: "Invalid slotTime format. Copy the exact slotId from findSlots.",
+      };
+    }
+
     const displayTime = new Intl.DateTimeFormat("en-IN", {
       timeZone: "Asia/Kolkata",
       hour: "numeric",
       minute: "2-digit",
-    }).format(new Date(resolvedStartTime));
+    }).format(parsedTime);
 
     const cleanName = String(patientName).trim();
     const parsedAge = age ? Number(age) : null;

@@ -35,25 +35,136 @@ export function createPlainClinicTools(clinicService, sessionContext = {}) {
     };
   }
 
+  const norm = (v) =>
+    String(v || "").toLowerCase().replace(/\./g, "").replace(/\s+/g, " ").trim();
+  const normTime = (v) => {
+    const s = norm(v);
+    const iso = s.match(/t(\d{2}:\d{2})/);
+    if (iso) return iso[1];
+    const m = s.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
+    if (!m) return s;
+    let hh = Number(m[1]);
+    const mm = m[2] || "00";
+    if (m[3] === "pm" && hh < 12) hh += 12;
+    if (m[3] === "am" && hh === 12) hh = 0;
+    return `${String(hh).padStart(2, "0")}:${mm}`;
+  };
+
   async function bookSlot({
     slotId,
     doctorId,
+    doctorName,
     slotTime,
+    displayTime,
+    date,
     patientName,
     phone,
     age,
     symptomsSummary,
     language,
   }) {
+    const finalPatientName = String(patientName || sessionContext.patientName || "").trim();
+    if (!finalPatientName) {
+      return {
+        success: false,
+        missingField: "patientName",
+        error:
+          "Caller name is missing. Ask ONLY for the caller's full name before calling bookSlot again. Do NOT re-ask for doctor or slot time.",
+      };
+    }
+
+    let resolvedSlotId = slotId ? String(slotId).trim() : "";
+    let resolvedDoctorId = doctorId;
+    let resolvedStartTime = slotTime;
+
+    const exactKey =
+      /^[^#\s]+#\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(resolvedSlotId);
+
+    // Fallback: match doctor name/ID + display/ISO time against open DynamoDB slots
+    if (!exactKey) {
+      const [idPart, timePart] = resolvedSlotId.split("#");
+      const docQ = norm(doctorName || doctorId || idPart);
+      const timeQ = normTime(slotTime || displayTime || timePart);
+      if (!docQ && !timeQ) {
+        return {
+          success: false,
+          error:
+            "Slot details missing. Call findSlots and pass the exact slotId (e.g. DOC-PRIYA#2026-12-21T11:30:00+05:30).",
+        };
+      }
+      const dateFromPart = (slotTime || timePart || "").match(/\d{4}-\d{2}-\d{2}/)?.[0];
+      const datesToTry = [...new Set([date, dateFromPart, "tomorrow", "today"].filter(Boolean))];
+
+      let matched = null;
+      for (const d of datesToTry) {
+        const res = await clinicService.checkAvailability({ date: d });
+        const pool = res.availableSlots || [];
+        matched = pool.find((s) => {
+          const docBase = norm(s.doctorName).replace(/^dr\s+/, "");
+          const docOk =
+            !docQ ||
+            norm(s.doctorId) === docQ ||
+            norm(s.doctorName).includes(docQ) ||
+            (docBase && docQ.includes(docBase));
+          const timeOk =
+            !timeQ ||
+            normTime(s.startTime || s.slotTime) === timeQ ||
+            normTime(s.displayTime) === timeQ;
+          return docOk && timeOk;
+        });
+        if (matched) break;
+        if (res.nextOpenDate && !datesToTry.includes(res.nextOpenDate)) {
+          datesToTry.push(res.nextOpenDate);
+        }
+      }
+
+      if (matched) {
+        resolvedSlotId = matched.slotId;
+        resolvedDoctorId = matched.doctorId;
+        resolvedStartTime = matched.startTime || matched.slotTime;
+      } else {
+        console.error("[bookSlot] no matching open slot", {
+          callId: sessionContext.callId,
+          slotId,
+          doctorId,
+          doctorName,
+          slotTime,
+          displayTime,
+          date,
+        });
+        return {
+          success: false,
+          error:
+            "Could not match an open slot. Call findSlots again and pass the exact slotId string (e.g. DOC-PRIYA#2026-12-21T11:30:00+05:30) copied verbatim.",
+        };
+      }
+    }
+
+    console.log("[bookSlot] attempt", {
+      callId: sessionContext.callId,
+      rawSlotId: slotId,
+      resolvedSlotId,
+      resolvedDoctorId,
+      resolvedStartTime,
+      hasPatientName: Boolean(finalPatientName),
+    });
+
     const result = await clinicService.bookAppointment({
-      slotId,
-      doctorId,
-      slotTime,
-      patientName: patientName || sessionContext.patientName,
+      slotId: resolvedSlotId,
+      doctorId: resolvedDoctorId,
+      slotTime: resolvedStartTime,
+      patientName: finalPatientName,
       phone: phone || sessionContext.phone || "Not provided",
       age: age ?? sessionContext.age,
       symptomsSummary: symptomsSummary || sessionContext.symptoms || "Winter OPD consultation",
       language: language || sessionContext.language || "en-IN",
+    });
+
+    console.log("[bookSlot] result", {
+      callId: sessionContext.callId,
+      success: result.success,
+      error: result.error || null,
+      bookingId: result.booking?.bookingId || null,
     });
 
     if (!result.success) {
@@ -122,9 +233,20 @@ export function buildStrandsTools(plainTools, { onToolCall } = {}) {
       description:
         "Find available doctor consultation slots from DynamoDB by department ('General Medicine' or 'Pulmonology') and optional date ('today', 'tomorrow', or YYYY-MM-DD).",
       inputSchema: z.object({
-        department: z.string().optional(),
+        slotId: z
+          .string()
+          .optional()
+          .describe("Exact slotId copied verbatim from findSlots, e.g. 'DOC-PRIYA#2026-12-21T11:30:00+05:30'."),
+        doctorId: z.string().optional(),
+        doctorName: z.string().optional(),
+        slotTime: z.string().optional(),
+        displayTime: z.string().optional(),
         date: z.string().optional(),
-        symptom: z.string().optional(),
+        patientName: z.string(),
+        phone: z.string().optional(),
+        age: z.number().optional(),
+        symptomsSummary: z.string().optional(),
+        language: z.string().optional(),
       }),
       callback: wrap("findSlots", plainTools.findSlots),
     }),
@@ -174,13 +296,26 @@ export const BEDROCK_TOOL_CONFIG = {
           "Find available doctor consultation slots by department ('General Medicine' or 'Pulmonology'), optional symptom, and optional date ('today', 'tomorrow', or YYYY-MM-DD).",
         inputSchema: {
           json: {
-            type: "object",
-            properties: {
-              department: { type: "string" },
-              date: { type: "string" },
-              symptom: { type: "string" },
+          type: "object",
+          properties: {
+            slotId: {
+              type: "string",
+              description:
+                "Exact slotId copied verbatim from findSlots (e.g. 'DOC-PRIYA#2026-12-21T11:30:00+05:30').",
             },
+            doctorId: { type: "string" },
+            doctorName: { type: "string" },
+            slotTime: { type: "string" },
+            displayTime: { type: "string" },
+            date: { type: "string" },
+            patientName: { type: "string" },
+            phone: { type: "string" },
+            age: { type: "number" },
+            symptomsSummary: { type: "string" },
+            language: { type: "string" },
           },
+          required: ["patientName"],
+        },
         },
       },
     },
