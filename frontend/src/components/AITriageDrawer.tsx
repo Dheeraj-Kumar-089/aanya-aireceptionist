@@ -148,6 +148,7 @@ export function AnayaReceptionistPanel({
   const [isMuted, setIsMuted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [latestBooking, setLatestBooking] = useState<Booking | null>(null);
+  const [cancelledBanner, setCancelledBanner] = useState<Booking | null>(null);
   const [emergencyInfo, setEmergencyInfo] = useState<EmergencyContacts | null>(
     null
   );
@@ -166,11 +167,21 @@ export function AnayaReceptionistPanel({
 
       const escalated = Boolean(res.escalated || res.isInterrupt);
 
-      if (res.cancelledBooking) {
+      const cancelToolHit = res.toolCalls?.find(
+        (t) => t.tool === "cancelBooking" && (t.result as { success?: boolean } | undefined)?.success
+      );
+      const cancelledRecord =
+        res.cancelledBooking ||
+        ((cancelToolHit?.result as { booking?: Booking } | undefined)?.booking ?? null);
+
+      if (cancelledRecord || cancelToolHit) {
         setLatestBooking(null);
+        setCancelledBanner(cancelledRecord || null);
       } else if (res.rescheduledBooking) {
+        setCancelledBanner(null);
         setLatestBooking(res.rescheduledBooking);
       } else if (res.booking) {
+        setCancelledBanner(null);
         setLatestBooking(res.booking);
       }
 
@@ -410,6 +421,7 @@ export function AnayaReceptionistPanel({
     setInputText("");
     setError(null);
     setLatestBooking(null);
+    setCancelledBanner(null);
     setEmergencyInfo(null);
     setIsSending(false);
   }, [cancelProcessing, language, sessionId, stopListening, stopSpeaking]);
@@ -622,6 +634,45 @@ export function AnayaReceptionistPanel({
                   </div>
                 </div>
               </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Cancelled Booking Banner */}
+      <AnimatePresence>
+        {cancelledBanner && !latestBooking && !emergencyInfo && (
+          <motion.div
+            key="cancelled-banner"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.22, ease: SWISS_EASE }}
+            className="overflow-hidden border-b border-[#64748B]/40 border-l-[3px] border-l-[#475569] bg-[#F4F7F5]"
+          >
+            <div className="flex items-start justify-between gap-2.5 px-4 py-2.5">
+              <div className="text-[12px] text-[#0F172A]">
+                <p className="font-semibold">
+                  Appointment Cancelled{" "}
+                  <span className="clinic-mono ml-1 text-[11px] font-medium text-[#475569]">
+                    {cancelledBanner.bookingId}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-[#475569]">
+                  {cancelledBanner.patientName} · {cancelledBanner.doctorName} ·{" "}
+                  <span className="clinic-mono">{cancelledBanner.date}</span> at{" "}
+                  <span className="clinic-mono">{cancelledBanner.displayTime}</span>{" "}
+                  — slot released
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelledBanner(null)}
+                className="p-0.5 text-[#64748B] hover:text-[#0F172A]"
+                aria-label="Dismiss cancelled banner"
+              >
+                <X size={13} />
+              </button>
             </div>
           </motion.div>
         )}

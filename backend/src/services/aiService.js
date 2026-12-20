@@ -506,26 +506,52 @@ export function createAiService(
       session.offeredSlots = latestFind.result.availableSlots.slice(0, 4);
     }
 
-    // Grounding safety net: if the caller confirmed cancellation and Aanya claimed it was cancelled
-    // without calling cancelBooking, execute the real atomic cancel so DB & Dashboard stay truthful.
+    // Ensure cancelledBooking is always populated if cancelBooking succeeded inside toolCalls
+    if (!result.cancelledBooking) {
+      const cancelCall = [...(result.toolCalls || [])]
+        .reverse()
+        .find((t) => t.tool === "cancelBooking" && t.result?.success && t.result?.booking);
+      if (cancelCall) {
+        result.cancelledBooking = cancelCall.result.booking;
+      }
+    }
+
+    // Grounding safety net: if the caller requested cancellation in this turn OR an earlier turn
+    // (e.g. asked to cancel, then provided name/phone on the next turn) and Aanya claimed it was
+    // cancelled without calling cancelBooking, execute the real atomic cancel so DB & UI stay truthful.
+    const userAskedToCancel = session.messages
+      .slice(-6)
+      .some(
+        (m) =>
+          m.role === "user" &&
+          /\b(cancel|cancellation)\b|कैंसिल|रद्द/i.test(m.text || "")
+      );
+    const replyClaimedCancelled =
+      /\b(?:successfully\s+cancel(?:l)?ed|has\s+been\s+cancel(?:l)?ed|is\s+now\s+cancel(?:l)?ed|appointment\s+(?:is\s+)?cancel(?:l)?ed|booking\s+(?:is\s+)?cancel(?:l)?ed)\b|रद्द\s+कर\s+दिया|रद्द\s+हो\s+गया|कैंसिल\s+हो\s+गया|कैंसिल\s+कर\s+दिया/i.test(
+        cleanReply
+      );
+
     if (
-      session.bookingId &&
       !result.cancelledBooking &&
       !result.escalated &&
-      /\b(cancel|cancellation)\b|कैंसिल|रद्द/i.test(cleanMessage) &&
-      /\b(cancelled|canceled|has been cancelled|has been canceled)\b|रद्द कर दिया|रद्द हो गया|कैंसिल हो गया/i.test(
-        cleanReply
-      )
+      userAskedToCancel &&
+      replyClaimedCancelled
     ) {
       const forcedCancel = await clinicService.cancelAppointment({
-        bookingId: session.bookingId,
+        bookingId: session.bookingId || undefined,
+        phone: session.phone || undefined,
+        patientName: session.patientName || undefined,
         reason: cleanMessage,
       });
       if (forcedCancel.success) {
         result.cancelledBooking = forcedCancel.booking;
         result.toolCalls = [
           ...(result.toolCalls || []),
-          { tool: "cancelBooking", input: { bookingId: session.bookingId }, result: forcedCancel },
+          {
+            tool: "cancelBooking",
+            input: { bookingId: forcedCancel.booking?.bookingId || session.bookingId },
+            result: forcedCancel,
+          },
         ];
       }
     }
