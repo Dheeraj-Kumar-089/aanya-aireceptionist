@@ -1,124 +1,148 @@
-# Aanya — Bilingual Clinical Voice Receptionist (AWS)
+<div align="center">
 
-We built Aanya on AWS as a voice-first clinic receptionist for older patients calling in on busy winter mornings. She handles Indian English, Hindi, and Hinglish without making callers sit through hold music or menu trees. If a caller mentions a red-flag symptom, a deterministic safety check cuts in with a 112 emergency alert before the AI even responds. Behind the scenes, DynamoDB keeps bookings, reschedules, and cancellations strictly atomic so slots never clash, and clinic staff can watch everything live on a dashboard streamed over SSE.
+# Aanya
 
-> **Disclaimer:** This project uses **synthetic demo data** (demo doctors, patients, and phone numbers). It is **not a medical device**, never diagnoses conditions or recommends medication, and never places real emergency calls—it advises callers to dial `112` and alerts clinic staff on `/dashboard`.
+**Winter morning, jammed clinic line, no hold music. Just someone who picks up.**
 
----
+A bilingual (**English · Hindi · Hinglish**) voice-first AI receptionist for **Aanya Winter Care Clinic (Demo)**.
+Book, reschedule, or cancel real slots by voice—while deterministic code catches `112` emergencies before the AI replies
+and updates clinic staff live.
 
-## What Aanya Does
+![React](https://img.shields.io/badge/React-19-15803D?logo=react&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-Express%20%2B%20ws-339933?logo=nodedotjs&logoColor=white)
+![AWS](https://img.shields.io/badge/AWS-ECS%20%C2%B7%20Bedrock%20%C2%B7%20Polly%20%C2%B7%20DynamoDB-FF9900?logo=amazonaws&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-22%20passing-15803D)
 
-### Bilingual Voice Calls
-Callers speak naturally in English, Hindi, or Hinglish (`AUTO` / `EN` / `हिन्दी`) without toggling languages, and loanwords like *"doctor"* or *"slot"* won't flip a Hindi call to English. Audio streams as 16 kHz PCM over WebSockets (`/ws/voice`) to Amazon Transcribe Streaming (`en-IN` / `hi-IN`) with live captions and an HTTP WAV fallback (`/api/voice`). One tap starts a hands-free loop: VAD stops after ~1s of silence, Amazon Polly (`Kajal` Neural) replies, and listening resumes 350ms later with barge-in support. The mic pauses on tab switch, includes a Stop/Cancel button, and scrolls only the inner chat box.
+*Built for AWS WinterHacks.*
 
-### Hardcoded `112` Safety Guard
-Before any transcript reaches the AI, `safetyGuard` (`backend/src/services/safetyTriage.js`) checks **9 red-flag categories** in English, Hinglish, and Devanagari (including chest pain, pressure, and tightness) with negation checks so phrases like *"no chest pain"* don't false-trigger. When triggered, it stops AI/TTS output immediately, plays pre-cached `112` audio, locks booking, logs an `EMERGENCY` entry in `CallLogs`, and pins a red alert on `/dashboard` until acknowledged. It also preserves caller name/phone across language switches, parses `+91` numbers, avoids overwriting the caller's name with a doctor's name, strips `<thinking>` tags, and hides raw slot IDs.
+**[Live Caller Desk](https://d3qbmh3gvgq348.cloudfront.net)** · **[Staff Dashboard](https://d3qbmh3gvgq348.cloudfront.net/dashboard)** · **[Health Check](https://d3qbmh3gvgq348.cloudfront.net/health)**
 
-### Atomic Booking & Live Dashboard (`/dashboard`)
-Callers can check, book, reschedule (swapping slots atomically), and cancel appointments across **4 demo doctors**:
-- Dr. Ambuj Garg — General Medicine
-- Dr. Priya Sharma — General Medicine
-- Dr. Neeraj Jain — Pulmonology
-- Dr. Rohit Verma — Geriatric Care
-
-DynamoDB `TransactWriteCommand` + `ConditionExpression` stops double-bookings (verified with 20 parallel requests). The hospital-green `/dashboard` updates live via **SSE (`/api/events`)** with a **2-second polling fallback**, offering outcome filters (`ALL`, `EMERGENCY`, `BOOKED`, `RESCHEDULED`, `CANCELLED`, `DROPPED`, `INFO`), `NEWEST` / `OLDEST` / `PRIORITY` sorting, `112` alert acknowledgements, dropped-call follow-ups, a **Pre-visit Brief** modal, direct reschedule/cancel actions, phone masking, IST timestamps, and stale `IN_PROGRESS` cleanup.
+</div>
 
 ---
 
-## Testing
+## Why Aanya?
 
-1. **Execution Plan:** [TEAM_PLAN.md](TEAM_PLAN.md)
-2. **Start Locally (`backend/` + `frontend/`):**
-   ```powershell
-   # Terminal 1 — Backend (http://localhost:3000)
-   cd backend
-   npm install
-   npm run dev
-   ```
-   ```powershell
-   # Terminal 2 — Frontend (http://localhost:5173)
-   cd frontend
-   npm install   # or: pnpm install
-   npm run dev   # or: pnpm dev
-   ```
-3. **Test the 3 Core Scenarios (`http://localhost:5173`):**
-   - **English Booking + Reschedule (Demo 1):** Fever/cough → routes to **Dr. Ambuj Garg (General Medicine)** → atomic booking → reschedule to another slot and confirm the old slot is released.
-   - **Hindi / Auto EN ↔ HI Booking (Demo 2):** Speak or tap **हिन्दी** / **Demo 2** → switches automatically, keeps caller memory, and logs a Pre-visit brief.
-   - **Emergency Interrupt (Demo 3):** Tap **Demo 3** (or say *"severe chest pain"* / *"सीने में दर्द"*) → deterministic `safetyGuard` aborts AI pre-LLM, plays pre-cached `112` audio, and pushes a red alert to `/dashboard` until acknowledged.
+It's 6:42 AM on a freezing winter morning in Delhi. Clinic lines are jammed, callers sit behind *"press 1, press 2"* menus, and elderly patients repeat their details while hoping a slot isn't already taken.
 
----
+**Aanya** replaces hold music with a calm bilingual receptionist that answers immediately, keeps hard guarantees in code instead of prompts, and gives reception staff a live view of every call.
 
-## System Architecture
+```mermaid
+journey
+    title Three demo calls on a winter morning
+    section Rohan (EN)
+      Fever & cough, books 10:30 AM: 5: Rohan
+      Moves to 11:30 AM (10:30 freed): 5: Rohan
+    section Shurubi (EN ↔ HI)
+      Switches to Hindi mid-call: 5: Shurubi
+      Keeps identity separate from doctor: 5: Shurubi
+    section Urgent caller
+      Says severe chest pain: 1: Caller
+      safetyGuard plays 112 & alerts staff: 5: Aanya
+```
+
+*All doctors, patients, and phone numbers are **synthetic demo data**.*
+
+## Features
+
+| Feature | What it does |
+|---|---|
+| **Auto EN ↔ HI ↔ Hinglish** | `AUTO` / `EN` / `हिन्दी` toggle plus automatic mid-call switching; loanwords (*"doctor"*, *"slot"*) don't break Hindi replies. |
+| **Hands-free voice** | 16 kHz PCM streaming (`/ws/voice`) via `pcm-worklet.js`, ~1s VAD auto-stop, barge-in, continuous auto-listen after replies, and WAV fallback (`POST /api/voice`). |
+| **Pre-LLM `112` safety** | Pure-code `safetyGuard` checks **9 red-flag categories** (+ ambulance requests) in EN/Hinglish/Hindi with negation handling (*"no chest pain"* won't trigger). |
+| **Atomic appointments** | Check availability, **book**, **reschedule** (swap + free old slot), and **cancel** across 4 demo doctors—zero double-bookings. |
+| **Real-world guards** | Remembers caller details across language switches, parses hyphenated/`+91` phones, prevents doctor names from overwriting caller names, strips `<thinking>` tags, and blocks raw slot IDs. |
+| **Staff Dashboard** | `/dashboard` streams live calls over **SSE** (2s polling fallback) with outcome filters (`EMERGENCY`, `BOOKED`, `RESCHEDULED`, `CANCELLED`, `DROPPED`, `INFO`), priority sort, Pre-visit brief, direct cancel/reschedule, and alert acknowledgement. |
+| **Mic & UX safeguards** | Auto-pauses mic on tab switch/window blur, offers instant **Stop / Cancel** during processing, and scrolls only the inner chat container. |
+
+**Demo doctors:** Dr. Ambuj Garg & Dr. Priya Sharma *(General Medicine)* · Dr. Neeraj Jain *(Pulmonology)* · Dr. Rohit Verma *(Geriatric Care)*
+
+## How it works
 
 ```mermaid
 flowchart LR
-    U["Caller Browser\n(React 19 + pcm-worklet.js\nContinuous Voice + AUTO/EN/HI + 3 Demos)"] -->|"16 kHz PCM WS /ws/voice\nor WAV POST /api/voice"| B["Backend Server\n(Node.js + Express + ws\nApp Runner / ECS Fargate + ALB)"]
-    S["Staff Dashboard /dashboard\n(Filters, Sort, Brief, Cancel/Reschedule)"] <-->|"SSE /api/events\n(2s Polling Fallback)"| B
-
-    B -->|"16 kHz Audio"| T["Amazon Transcribe Streaming\n(en-IN / hi-IN)"]
-    T -->|"Partial & Final Transcripts"| G{"Deterministic safetyGuard\n(9 Categories + Negation)"}
-
-    G -->|"Red Flag Triggered"| E["Abort Agent/TTS + Pre-Cached 112 MP3\nEMERGENCY CallLog + Red SSE Alert\n+ Optional SNS Email"]
-    G -->|"Clear"| R["Winter Router\n(General Medicine / Pulmonology)"]
-    R --> A["Agent Adapter\n(Strands / Bedrock ConverseStream\n+ Optional Guardrail)"]
-    A <-->|"Query + Projection + TransactWrite\n+ 60s TTL Cache"| D["Amazon DynamoDB\n(Doctors, Slots, Bookings, CallLogs, Advisories)"]
-    A -->|"Short Plain-Text Sentences"| P["Amazon Polly\n(Kajal Neural MP3)"]
-    P -->|"Audio + Measured Timings"| U
-
-    B -->|"Structured JSON Tool Logs\n& Stage Latency Metrics"| CW["Amazon CloudWatch"]
-    U -.->|"Static Hosting + Filler MP3s"| CF["Amazon S3 + CloudFront"]
+    A([Caller mic]) --> B["16 kHz PCM /ws/voice<br/>or WAV /api/voice"]
+    B --> C["Transcribe Streaming<br/>en-IN / hi-IN"]
+    C --> D{"safetyGuard<br/>9 categories + negation"}
+    D -- "Red flag" --> E["Abort AI + cached 112 MP3<br/>EMERGENCY log + SSE alert"]
+    D -- "Clear" --> F["Winter router"]
+    F --> G["Strands / Bedrock ConverseStream<br/>+ clinic tools"]
+    G <--> H[("DynamoDB<br/>5 tables + atomic Tx")]
+    G --> I["Tag filter + Polly Kajal MP3"]
+    I --> J([Play & auto-listen])
 ```
 
----
+## AWS architecture
 
-## AWS Stack & Services
+```mermaid
+flowchart LR
+    U["React 19 Frontend\n(pcm-worklet.js)"] -->|"HTTPS / WSS / SSE"| CF["CloudFront + S3"]
+    CF -->|"/api/*, /ws/*, /health"| ALB["ALB + ECS Fargate\n(Node.js + Express + ws)"]
+    ALB --> T["Transcribe Streaming"]
+    ALB --> B["Bedrock (Nova Lite)\n+ Strands Agents"]
+    ALB --> P["Polly (Kajal Neural)"]
+    ALB --> D["DynamoDB (5 tables)"]
+    ALB --> CW["CloudWatch"]
+    ALB -.->|"Tier 2 optional"| T2["SNS · EventBridge + Lambda · Translate"]
+```
 
-### AWS Open Source
-- **Strands Agents SDK (`@strands-agents/sdk`):** Primary receptionist agent loop and tool execution, with fallback adapter to direct Bedrock `ConverseStream`.
-- **AWS SDK for JavaScript v3:** Modular clients for Bedrock Runtime, Transcribe Streaming, Polly, DynamoDB (`lib-dynamodb`), and CloudWatch.
-- **Model Context Protocol Client (`@modelcontextprotocol/client`):** Included in backend dependencies for tool interoperability.
+- **AWS Open Source:** **Strands Agents SDK** (`@strands-agents/sdk`), **AWS SDK for JS v3**, and `@modelcontextprotocol/client`.
+- **Region:** Mumbai (`ap-south-1`).
 
-### AWS Services
-| AWS Service | Role in Aanya |
+| Service | Role |
 |---|---|
-| **Amazon Transcribe Streaming** | Converts live 16 kHz PCM audio (`en-IN` / `hi-IN`) into partial and final transcripts. |
-| **Amazon Bedrock** | Powers receptionist reasoning and clinic tool calling (`AGENT_MODE=strands\|converse`, optional `GUARDRAIL_ID`). |
-| **Amazon Polly (`Kajal` Neural)** | Synthesizes warm Indian English and Hindi MP3 replies plus pre-cached `112` emergency and filler clips (`npm run audio:generate`). |
-| **Amazon DynamoDB** | 5 tables (`Doctors`, `Slots` with GSIs, `Bookings`, `CallLogs` with TTL + GSI, `Advisories`); enforces atomic booking, rescheduling, and cancellation via `TransactWriteCommand` + `ConditionExpression`. |
-| **Amazon CloudWatch** | Captures structured JSON logs for call lifecycles, `safetyGuard` triggers, tool calls, and stage latency metrics (`backend/src/utils/cloudwatchLogger.js`). |
-| **ECS Fargate + ALB / App Runner** | Containerized backend deployment target with IAM policy configs in `infra/aanya-task-policy.json` and `infra/ecs-trust-policy.json`. |
-| **Amazon S3 + CloudFront** | Hosts the React + Vite frontend over HTTPS and optional pre-cached filler/emergency MP3s. |
-| **Amazon SNS** *(Tier 2 optional)* | Emergency alert email notifications via webhook hook. |
-| **EventBridge Scheduler + Lambda** *(Tier 2 optional)* | Pre-appointment reminders posted to `/api/reminders/internal`. |
-| **Amazon Translate** *(Tier 2 optional)* | English translation alongside original Hindi symptoms in Pre-visit briefs. |
+| **Amazon S3 + CloudFront** | Serves the React frontend over HTTPS, proxies `/api/*`, `/ws/*`, `/health`, and hosts pre-cached audio clips. |
+| **ECS Fargate + ALB** | Runs the Express + WebSocket + SSE backend (`infra/aanya-task-policy.json`, `infra/ecs-trust-policy.json`). |
+| **Amazon Transcribe Streaming** | Live 16 kHz PCM speech-to-text (`en-IN` / `hi-IN`). |
+| **Amazon Bedrock** | Agent reasoning and tool execution (`AGENT_MODE=strands\|converse`, optional `GUARDRAIL_ID`). |
+| **Amazon Polly (`Kajal` Neural)** | Indian English & Hindi MP3 replies + pre-cached `112` emergency/filler clips. |
+| **Amazon DynamoDB** | `Doctors`, `Slots` (GSIs), `Bookings`, `CallLogs` (TTL + GSI), `Advisories` with atomic transactions. |
+| **Amazon CloudWatch** | Structured JSON logs for call lifecycle, safety triggers, tool calls, and stage latency. |
+| **SNS · EventBridge + Lambda · Translate** | Optional Tier 2 hooks (staff email alerts, appointment reminders, Hindi-to-English brief translation). |
 
----
+## Try it
 
-## Backend API & WebSocket Endpoints
+**Live demo (no setup):** Open **[Caller Desk](https://d3qbmh3gvgq348.cloudfront.net)** or **[Staff Dashboard](https://d3qbmh3gvgq348.cloudfront.net/dashboard)**.
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/health` | Service status, `storageMode`, `aiProvider`, `agentMode`, and `region`. |
-| `WS` | `/ws/voice` | Live 16 kHz PCM streaming voice session with partial transcripts, barge-in cancel, and `112` interrupt frames. |
-| `POST` | `/api/voice` | WAV upload fallback (`audio/*` or `application/octet-stream`, up to 10 MB). |
-| `POST` | `/api/chat` | Text/demo-scenario turn processed through `safetyGuard` → agent → optional Polly audio. |
-| `POST` | `/api/tts` | On-demand Polly TTS synthesis. |
-| `GET` | `/api/tts/clip/:clipKey` | Serves pre-cached emergency/filler audio clips. |
-| `GET` | `/api/doctors` · `/api/slots` · `/api/advisories` | Clinic roster, slot availability, and bilingual winter advisories. |
-| `GET` | `/api/bookings` · `/api/bookings/lookup` | List or look up patient appointments. |
-| `POST` | `/api/bookings` · `/api/demo/book` | Create an atomic slot booking. |
-| `POST` | `/api/bookings/:bookingId/reschedule` | Atomically move a booking to a new slot and release the old one. |
-| `POST` | `/api/bookings/:bookingId/cancel` | Atomically cancel a booking and release the slot. |
-| `GET` | `/api/dashboard` · `/api/call-logs` · `/api/escalations` | Staff dashboard snapshot, call logs, and emergency escalations. |
-| `GET` | `/api/events` | Real-time Server-Sent Events stream for `/dashboard`. |
-| `POST` | `/api/alerts/:id/ack` | Acknowledge an emergency alert. |
-| `POST` | `/api/calls/:callId/end` · `/disconnect` · `/callback-resolved` | Call lifecycle tracking and dropped-call callback resolution. |
-| `POST` | `/api/calls/cleanup-stale` | Cleans up stale `IN_PROGRESS` call records. |
-| `POST` | `/api/reminders/internal` | Internal webhook for Tier 2 appointment reminders. |
+**3 flows to test:**
+1. **Book + reschedule (English):** Fever/cough → Dr. Ambuj Garg → book a slot → move it to another slot and confirm the old slot reopens.
+2. **Auto EN ↔ HI + memory:** Switch to Hindi/Hinglish mid-call; caller name and phone stay intact.
+3. **`112` emergency interrupt:** Say or tap *"severe chest pain"* → pre-LLM `safetyGuard` plays `112` audio, locks booking, and pushes a red alert to `/dashboard`.
 
----
+**Run locally:** Copy `backend/.env.example` → `backend/.env` (`STORAGE_MODE=memory`, `AI_PROVIDER=mock` works offline) and `frontend/.env.example` → `frontend/.env.local`.
 
-## Honest Limitations & Reuse Note
+```powershell
+# Terminal 1 — Backend (http://localhost:3000)
+cd backend && npm install && npm run dev
 
-- **Demo Scope:** Uses synthetic clinic data; does not verify caller identity, process payments, diagnose conditions, or dispatch real ambulances.
-- **Voice Environment:** Live streaming requires browser microphone permission and active AWS credentials/region support for Transcribe Streaming, Bedrock, and Polly `Kajal`.
+# Terminal 2 — Frontend (http://localhost:5173)
+cd frontend && npm install && npm run dev
+```
+
+For live DynamoDB and Polly clips in `backend/`: `npm run db:init`, `npm run db:seed`, `npm run aws:check`, `npm run audio:generate`.
+
+## Quality
+
+| Check | Result |
+|---|---|
+| Backend tests (`npm test`, 4 suites: `api`, `cancelReschedule`, `clinicService`, `safetyTriage`) | **22 / 22 passing** |
+| Frontend TypeScript (`tsc --noEmit`) | Clean (0 errors) |
+| Frontend build (`vite build`) | Clean |
+
+Covers 20-way parallel double-booking prevention, atomic cancel/reschedule swap, all 9 red-flag categories + negation across EN/Hinglish/Devanagari, chunk-split `<thinking>` tag filtering, mid-call Hindi switch, dropped-call watchdogs, and stale call cleanup.
+
+## Safety, privacy & limitations
+
+- **Not a medical device:** Synthetic demo data only; never diagnoses, prescribes, verifies identity, or dispatches ambulances (instructs callers to dial `112` / `108` and alerts staff).
+- **Privacy & security:** Phone numbers are masked on `/dashboard`.
+
+## Repository
+
+| Path | What |
+|---|---|
+| [`frontend/`](frontend) | React 19 + Vite + TypeScript UI, AudioWorklet voice hook, `/dashboard` |
+| [`backend/src/`](backend/src) | Express + WebSocket API, `safetyGuard`, routing, Strands/Bedrock adapter, DynamoDB DAO, SSE, CloudWatch logger |
+| [`backend/scripts/`](backend/scripts) | AWS preflight check and Polly audio generator |
+| [`backend/test/`](backend/test) | 4 `node --test` suites (22 tests) |
+| [`infra/`](infra) | ECS IAM task & trust policies |
+| [`docs/readme/`](docs/readme) | Live app screenshots shown in this README |
