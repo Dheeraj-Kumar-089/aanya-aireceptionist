@@ -8,32 +8,20 @@ We built Aanya on AWS as a voice-first clinic receptionist for older patients ca
 
 ## What Aanya Does
 
-### Natural Bilingual Voice Calls
-Callers don't have to pick a language upfront or press buttons to switch between English, Hindi, and Hinglish (`AUTO` / `EN` / `हिन्दी`). Everyday Hinglish words like *"doctor"* or *"slot"* won't accidentally flip a Hindi call back to English.
+### Bilingual Voice Calls
+Callers speak naturally in English, Hindi, or Hinglish (`AUTO` / `EN` / `हिन्दी`) without toggling languages, and loanwords like *"doctor"* or *"slot"* won't flip a Hindi call to English. Audio streams as 16 kHz PCM over WebSockets (`/ws/voice`) to Amazon Transcribe Streaming (`en-IN` / `hi-IN`) with live captions and an HTTP WAV fallback (`/api/voice`). One tap starts a hands-free loop: VAD stops after ~1s of silence, Amazon Polly (`Kajal` Neural) replies, and listening resumes 350ms later with barge-in support. The mic pauses on tab switch, includes a Stop/Cancel button, and scrolls only the inner chat box.
 
-Audio streams straight from the mic as 16 kHz PCM over WebSockets (`/ws/voice` via `pcm-worklet.js`) into Amazon Transcribe Streaming (`en-IN` / `hi-IN`), showing live partial and final captions. If WebSockets drop, it falls back to HTTP WAV (`POST /api/voice`). After a single tap, voice-activity detection (VAD) cuts off after roughly a second of silence, plays Aanya's response through Amazon Polly (`Kajal` Neural), and starts listening again 350ms later—with barge-in support if the caller interrupts. Switching browser tabs pauses the mic automatically, there's a Stop/Cancel button during processing, and only the inner chat box scrolls so the rest of the screen stays put.
+### Hardcoded `112` Safety Guard
+Before any transcript reaches the AI, `safetyGuard` (`backend/src/services/safetyTriage.js`) checks **9 red-flag categories** in English, Hinglish, and Devanagari (including chest pain, pressure, and tightness) with negation checks so phrases like *"no chest pain"* don't false-trigger. When triggered, it stops AI/TTS output immediately, plays pre-cached `112` audio, locks booking, logs an `EMERGENCY` entry in `CallLogs`, and pins a red alert on `/dashboard` until acknowledged. It also preserves caller name/phone across language switches, parses `+91` numbers, avoids overwriting the caller's name with a doctor's name, strips `<thinking>` tags, and hides raw slot IDs.
 
-### Hardcoded Emergency Safety (`112`)
-Before any transcript reaches the AI model, a pure-code `safetyGuard` (`backend/src/services/safetyTriage.js`) screens it across **9 red-flag categories** in English, Hinglish, and Devanagari—covering variations like chest pain, pressure, and tightness. Clause-level negation checks make sure phrases like *"no chest pain"* or *"सीने में दर्द नहीं है"* don't cause false alarms.
-
-When a real red flag hits, Aanya cuts off any AI generation or speech output immediately, plays a pre-cached `112` emergency message, locks booking for that session, logs an `EMERGENCY` entry in `CallLogs`, and pins a red alert card to `/dashboard` until staff acknowledge it.
-
-On top of that, a few practical guardrails keep conversations clean: caller name and phone number stick across language switches, hyphenated and `+91` numbers parse cleanly, mentioning a doctor's name (like *"Dr. Rohit Verma's slot"*) won't overwrite the patient's name, leaked `<thinking>` tags get stripped out, and raw slot IDs never show up in chat.
-
-### Conflict-Free Booking & Live Staff Dashboard (`/dashboard`)
-Callers can check open slots, book, reschedule (swapping the new slot in and freeing the old one in one step), and cancel across **4 demo doctors**:
+### Atomic Booking & Live Dashboard (`/dashboard`)
+Callers can check, book, reschedule (swapping slots atomically), and cancel appointments across **4 demo doctors**:
 - Dr. Ambuj Garg — General Medicine
 - Dr. Priya Sharma — General Medicine
 - Dr. Neeraj Jain — Pulmonology
 - Dr. Rohit Verma — Geriatric Care
 
-DynamoDB `TransactWriteCommand` with `ConditionExpression` prevents double-bookings, which we stress-tested with 20 parallel requests hitting the same slot.
-
-Staff track everything in real time on a Swiss-style, hospital-green `/dashboard` powered by **SSE (`/api/events`)** with an automatic **2-second polling fallback**:
-- Filter calls by outcome (`ALL`, `EMERGENCY`, `BOOKED`, `RESCHEDULED`, `CANCELLED`, `DROPPED`, `INFO`) with live counts.
-- Sort by `NEWEST`, `OLDEST`, or `PRIORITY` (unacknowledged emergencies stay pinned at the top).
-- Acknowledge `112` alerts, follow up on dropped calls, view the **Pre-visit Brief** modal, and reschedule or cancel appointments right from the queue.
-- Built-in phone masking, IST timestamps, and automatic cleanup for stale `IN_PROGRESS` calls.
+DynamoDB `TransactWriteCommand` + `ConditionExpression` stops double-bookings (verified with 20 parallel requests). The hospital-green `/dashboard` updates live via **SSE (`/api/events`)** with a **2-second polling fallback**, offering outcome filters (`ALL`, `EMERGENCY`, `BOOKED`, `RESCHEDULED`, `CANCELLED`, `DROPPED`, `INFO`), `NEWEST` / `OLDEST` / `PRIORITY` sorting, `112` alert acknowledgements, dropped-call follow-ups, a **Pre-visit Brief** modal, direct reschedule/cancel actions, phone masking, IST timestamps, and stale `IN_PROGRESS` cleanup.
 
 ---
 
