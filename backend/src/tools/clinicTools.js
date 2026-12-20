@@ -226,6 +226,70 @@ export function createPlainClinicTools(clinicService, sessionContext = {}) {
     };
   }
 
+  async function findBookings({ bookingId, phone, patientName } = {}) {
+    const matches = await clinicService.findBookings({
+      bookingId: bookingId || sessionContext.bookingId,
+      phone: phone || sessionContext.phone,
+      patientName: patientName || sessionContext.patientName,
+    });
+    return {
+      success: true,
+      count: matches.length,
+      bookings: matches.map((b) => ({
+        bookingId: b.bookingId,
+        patientName: b.patientName,
+        doctorName: b.doctorName,
+        department: b.department || b.specialty,
+        date: b.date,
+        displayTime: b.displayTime,
+        status: b.status || "CONFIRMED",
+      })),
+    };
+  }
+
+  async function cancelBooking({ bookingId, phone, patientName, reason } = {}) {
+    const result = await clinicService.cancelAppointment({
+      bookingId: bookingId || sessionContext.bookingId,
+      phone: phone || sessionContext.phone,
+      patientName: patientName || sessionContext.patientName,
+      reason: reason || "Cancelled by caller",
+    });
+    if (result.success && sessionContext && sessionContext.bookingId === result.booking?.bookingId) {
+      sessionContext.bookingId = null;
+    }
+    return result;
+  }
+
+  async function rescheduleBooking({
+    bookingId,
+    phone,
+    patientName,
+    newSlotId,
+    doctorId,
+    doctorName,
+    slotTime,
+    displayTime,
+    date,
+    reason,
+  } = {}) {
+    const result = await clinicService.rescheduleAppointment({
+      bookingId: bookingId || sessionContext.bookingId,
+      phone: phone || sessionContext.phone,
+      patientName: patientName || sessionContext.patientName,
+      newSlotId,
+      doctorId,
+      doctorName,
+      slotTime,
+      displayTime,
+      date,
+      reason: reason || "Rescheduled by caller",
+    });
+    if (result.success && sessionContext && result.booking?.bookingId) {
+      sessionContext.bookingId = result.booking.bookingId;
+    }
+    return result;
+  }
+
   async function escalateToStaff({ reason, symptoms, callerName } = {}) {
     const escalation = await clinicService.escalateEmergency({
       callId: sessionContext.callId,
@@ -252,6 +316,9 @@ export function createPlainClinicTools(clinicService, sessionContext = {}) {
   return {
     findSlots,
     bookSlot,
+    findBookings,
+    cancelBooking,
+    rescheduleBooking,
     escalateToStaff,
     getWinterAdvisory,
   };
@@ -306,6 +373,45 @@ export function buildStrandsTools(plainTools, { onToolCall } = {}) {
         language: z.string().optional(),
       }),
       callback: wrap("bookSlot", plainTools.bookSlot),
+    }),
+    tool({
+      name: "findBookings",
+      description:
+        "Look up the caller's active confirmed appointment(s) by bookingId, phone number, or patientName before cancelling or rescheduling.",
+      inputSchema: z.object({
+        bookingId: z.string().optional().describe("Booking reference like 'AANYA-1A2B3C4D'."),
+        phone: z.string().optional(),
+        patientName: z.string().optional(),
+      }),
+      callback: wrap("findBookings", plainTools.findBookings),
+    }),
+    tool({
+      name: "cancelBooking",
+      description:
+        "Cancel a confirmed appointment and immediately release its slot back to available. Confirm with the caller before calling this tool.",
+      inputSchema: z.object({
+        bookingId: z.string().optional().describe("Exact bookingId like 'AANYA-1A2B3C4D'."),
+        phone: z.string().optional(),
+        patientName: z.string().optional(),
+        reason: z.string().optional(),
+      }),
+      callback: wrap("cancelBooking", plainTools.cancelBooking),
+    }),
+    tool({
+      name: "rescheduleBooking",
+      description:
+        "Atomically move a confirmed appointment to a new open slot. Call findSlots first to verify open times, then pass newSlotId (or doctorName/date/displayTime).",
+      inputSchema: z.object({
+        bookingId: z.string().optional().describe("Exact bookingId like 'AANYA-1A2B3C4D'."),
+        phone: z.string().optional(),
+        patientName: z.string().optional(),
+        newSlotId: z.string().optional().describe("Exact slotId returned by findSlots."),
+        doctorName: z.string().optional(),
+        date: z.string().optional(),
+        displayTime: z.string().optional(),
+        reason: z.string().optional(),
+      }),
+      callback: wrap("rescheduleBooking", plainTools.rescheduleBooking),
     }),
     tool({
       name: "escalateToStaff",
@@ -381,6 +487,63 @@ export const BEDROCK_TOOL_CONFIG = {
               language: { type: "string" },
             },
             required: ["slotId", "patientName"],
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
+        name: "findBookings",
+        description:
+          "Look up active confirmed appointment(s) by bookingId, phone number, or patientName before cancelling or rescheduling.",
+        inputSchema: {
+          json: {
+            type: "object",
+            properties: {
+              bookingId: { type: "string" },
+              phone: { type: "string" },
+              patientName: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
+        name: "cancelBooking",
+        description:
+          "Cancel a confirmed appointment and immediately release its slot back to available. Confirm with the caller first.",
+        inputSchema: {
+          json: {
+            type: "object",
+            properties: {
+              bookingId: { type: "string" },
+              phone: { type: "string" },
+              patientName: { type: "string" },
+              reason: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    {
+      toolSpec: {
+        name: "rescheduleBooking",
+        description:
+          "Atomically move a confirmed appointment to a new open slot. Call findSlots first to check available times.",
+        inputSchema: {
+          json: {
+            type: "object",
+            properties: {
+              bookingId: { type: "string" },
+              phone: { type: "string" },
+              patientName: { type: "string" },
+              newSlotId: { type: "string" },
+              doctorName: { type: "string" },
+              date: { type: "string" },
+              displayTime: { type: "string" },
+              reason: { type: "string" },
+            },
           },
         },
       },

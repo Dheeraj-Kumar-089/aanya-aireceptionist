@@ -161,6 +161,8 @@ async function runStrandsAdapter({
 }) {
   const toolCalls = [];
   let booking = null;
+  let cancelledBooking = null;
+  let rescheduledBooking = null;
   let escalated = false;
 
   const strandsTools = buildStrandsTools(plainTools, {
@@ -170,6 +172,8 @@ async function runStrandsAdapter({
       } else if (phase === "end") {
         toolCalls.push({ tool: name, input, result });
         if (name === "bookSlot" && result?.success) booking = result.booking;
+        if (name === "cancelBooking" && result?.success) cancelledBooking = result.booking;
+        if (name === "rescheduleBooking" && result?.success) rescheduledBooking = result.booking;
         if (name === "escalateToStaff") escalated = true;
       }
     },
@@ -247,6 +251,8 @@ async function runStrandsAdapter({
     reply: sanitizeSpokenText(fullText),
     toolCalls,
     booking,
+    cancelledBooking,
+    rescheduledBooking,
     escalated,
   };
 }
@@ -272,6 +278,8 @@ async function runConverseStreamAdapter({
   const toolCalls = [];
   let finalText = "";
   let booking = null;
+  let cancelledBooking = null;
+  let rescheduledBooking = null;
   let escalated = false;
   const guardrailConfig = getGuardrailConfig();
 
@@ -323,6 +331,8 @@ async function runConverseStreamAdapter({
         const result = await executeToolByName(name, input);
         toolCalls.push({ tool: name, input, result });
         if (name === "bookSlot" && result?.success) booking = result.booking;
+        if (name === "cancelBooking" && result?.success) cancelledBooking = result.booking;
+        if (name === "rescheduleBooking" && result?.success) rescheduledBooking = result.booking;
         if (name === "escalateToStaff") escalated = true;
         toolResults.push({ toolResult: { toolUseId, content: [{ json: result }] } });
       }
@@ -412,6 +422,8 @@ async function runConverseStreamAdapter({
       const result = await executeToolByName(name, input);
       toolCalls.push({ tool: name, input, result });
       if (name === "bookSlot" && result?.success) booking = result.booking;
+      if (name === "cancelBooking" && result?.success) cancelledBooking = result.booking;
+      if (name === "rescheduleBooking" && result?.success) rescheduledBooking = result.booking;
       if (name === "escalateToStaff") escalated = true;
       toolResults.push({
         toolResult: {
@@ -430,6 +442,8 @@ async function runConverseStreamAdapter({
       "I am sorry, could you please repeat that so I can assist you properly?",
     toolCalls,
     booking,
+    cancelledBooking,
+    rescheduledBooking,
     escalated,
   };
 }

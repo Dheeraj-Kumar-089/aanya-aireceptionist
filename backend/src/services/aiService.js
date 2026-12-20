@@ -453,13 +453,20 @@ export function createAiService(
       const plainTools = createPlainClinicTools(clinicService, session);
       let systemPrompt = buildAanyaSystemPrompt(session.language);
 
-      // Inject collected caller details so Aanya never forgets name/phone across turns or language switches
+      // Inject collected caller details so Aanya never forgets name/phone/booking across turns or language switches
       const knownLines = [
         `Caller Name: ${session.patientName ? session.patientName : "NOT YET PROVIDED"}`,
         `Caller Phone: ${session.phone ? session.phone : "NOT YET PROVIDED"}`,
         session.age ? `Caller Age: ${session.age}` : null,
         session.symptoms ? `Reported Symptoms: ${session.symptoms}` : null,
-        session.bookingId ? `Already Booked Ref: ${session.bookingId}` : null,
+        session.bookingId
+          ? `Active Confirmed Booking: ${session.bookingId} (YOU MUST call cancelBooking before saying it is cancelled, and call rescheduleBooking before saying it is rescheduled)`
+          : null,
+        session.offeredSlots?.length
+          ? `Recently Offered Slots (internal IDs for tool calls only, NEVER speak these IDs): ${session.offeredSlots
+              .map((s) => `${s.doctorName} ${s.date} ${s.displayTime} -> slotId="${s.slotId}"`)
+              .join(" | ")}`
+          : null,
       ].filter(Boolean);
       systemPrompt += `\n\nKNOWN CALLER DETAILS (DO NOT RE-ASK FOR PROVIDED VALUES):\n${knownLines.map((l) => `- ${l}`).join("\n")}`;
 
@@ -491,13 +498,52 @@ export function createAiService(
     const cleanReply = sanitizeSpokenText(result.reply);
     session.messages.push({ role: "assistant", text: cleanReply });
 
+    // Save latest findSlots results in session for reliable follow-up bookSlot / rescheduleBooking
+    const latestFind = [...(result.toolCalls || [])]
+      .reverse()
+      .find((t) => t.tool === "findSlots" && Array.isArray(t.result?.availableSlots));
+    if (latestFind?.result?.availableSlots?.length) {
+      session.offeredSlots = latestFind.result.availableSlots.slice(0, 4);
+    }
+
+    // Grounding safety net: if the caller confirmed cancellation and Aanya claimed it was cancelled
+    // without calling cancelBooking, execute the real atomic cancel so DB & Dashboard stay truthful.
+    if (
+      session.bookingId &&
+      !result.cancelledBooking &&
+      !result.escalated &&
+      /\b(cancel|cancellation)\b|कैंसिल|रद्द/i.test(cleanMessage) &&
+      /\b(cancelled|canceled|has been cancelled|has been canceled)\b|रद्द कर दिया|रद्द हो गया|कैंसिल हो गया/i.test(
+        cleanReply
+      )
+    ) {
+      const forcedCancel = await clinicService.cancelAppointment({
+        bookingId: session.bookingId,
+        reason: cleanMessage,
+      });
+      if (forcedCancel.success) {
+        result.cancelledBooking = forcedCancel.booking;
+        result.toolCalls = [
+          ...(result.toolCalls || []),
+          { tool: "cancelBooking", input: { bookingId: session.bookingId }, result: forcedCancel },
+        ];
+      }
+    }
+
     // System-enforced CallLogs outcome (Hard Rule / Phase 5)
     let systemOutcome = "IN_PROGRESS";
     if (result.escalated) {
       systemOutcome = "EMERGENCY";
+    } else if (result.cancelledBooking?.bookingId) {
+      systemOutcome = "CANCELLED";
+    } else if (result.rescheduledBooking?.bookingId) {
+      systemOutcome = "RESCHEDULED";
     } else if (result.booking?.bookingId) {
       systemOutcome = "BOOKED";
     }
+
+    const activeBookingRecord =
+      result.rescheduledBooking || result.booking || null;
 
     if (result.booking) {
       const translation = await translateSymptomToEnglish(
@@ -511,26 +557,69 @@ export function createAiService(
       eventBus.emitEvent("booking_confirmed", result.booking);
     }
 
-    if (result.booking || result.escalated) {
+    if (result.cancelledBooking) {
+      session.bookingId = null;
+      eventBus.emitEvent("booking_cancelled", result.cancelledBooking);
+    }
+
+    if (result.rescheduledBooking) {
+      session.bookingId = result.rescheduledBooking.bookingId;
+      void scheduleBookingReminder(result.rescheduledBooking);
+      eventBus.emitEvent("booking_rescheduled", result.rescheduledBooking);
+    }
+
+    if (
+      activeBookingRecord ||
+      result.cancelledBooking ||
+      result.escalated
+    ) {
       clinicService.upsertActiveCall({
         callId: session.callId,
-        callerName: session.patientName || result.booking?.patientName || "Caller",
+        callerName:
+          session.patientName ||
+          activeBookingRecord?.patientName ||
+          result.cancelledBooking?.patientName ||
+          "Caller",
         language: session.language,
         status: result.escalated ? "ESCALATED" : "COMPLETED",
-        stage: result.escalated ? "escalated" : "booked",
+        stage: result.escalated
+          ? "escalated"
+          : result.cancelledBooking
+          ? "cancelled"
+          : result.rescheduledBooking
+          ? "rescheduled"
+          : "booked",
       });
 
       await clinicService.logCall({
         callId: session.callId,
-        callerName: session.patientName || result.booking?.patientName || "Caller",
+        callerName:
+          session.patientName ||
+          activeBookingRecord?.patientName ||
+          result.cancelledBooking?.patientName ||
+          "Caller",
         callerAge: session.age,
-        phone: session.phone || result.booking?.phone || "Not provided",
+        phone:
+          session.phone ||
+          activeBookingRecord?.phone ||
+          result.cancelledBooking?.phone ||
+          "Not provided",
         symptoms: session.symptoms || cleanMessage,
-        summary: result.booking
+        summary: result.cancelledBooking
+          ? `Cancelled ${result.cancelledBooking.doctorName} booking (${result.cancelledBooking.bookingId}).`
+          : result.rescheduledBooking
+          ? `Rescheduled ${result.rescheduledBooking.doctorName} to ${result.rescheduledBooking.displayTime} (${result.rescheduledBooking.bookingId}).`
+          : result.booking
           ? `Booked ${result.booking.doctorName} at ${result.booking.displayTime} (${result.booking.bookingId}).`
           : `Escalated emergency.`,
-        doctorBrief: result.booking?.doctorBrief || "",
-        bookingId: result.booking?.bookingId || null,
+        doctorBrief:
+          activeBookingRecord?.doctorBrief ||
+          result.cancelledBooking?.doctorBrief ||
+          "",
+        bookingId:
+          activeBookingRecord?.bookingId ||
+          result.cancelledBooking?.bookingId ||
+          null,
         outcome: systemOutcome,
         isEmergency: Boolean(result.escalated),
         redFlag: { triggered: Boolean(result.escalated), category: null },
@@ -551,6 +640,9 @@ export function createAiService(
       agentMode: result.adapter || config.AGENT_MODE,
       language: session.language,
       ...result,
+      booking: activeBookingRecord || undefined,
+      cancelledBooking: result.cancelledBooking || undefined,
+      rescheduledBooking: result.rescheduledBooking || undefined,
       reply: cleanReply,
       safetyCheck: {
         status: result.escalated ? "emergency" : "clear",

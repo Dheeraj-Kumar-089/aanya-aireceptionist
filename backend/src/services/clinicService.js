@@ -737,10 +737,293 @@ export function createClinicService(repo) {
     };
   }
 
+  async function findBookings({ bookingId, phone, patientName, includeCancelled = false } = {}) {
+    const all = await repo.listBookings();
+    const normPhone = (val) => {
+      const digits = String(val || "").replace(/\D/g, "");
+      return digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits;
+    };
+    const idQ = String(bookingId || "").trim().toUpperCase();
+    const phoneQ = normPhone(phone);
+    const nameQ = String(patientName || "").trim().toLowerCase();
+
+    const pool = includeCancelled
+      ? all
+      : all.filter((b) => (b.status || "CONFIRMED").toUpperCase() === "CONFIRMED");
+
+    if (idQ) {
+      const exact = pool.filter((b) => String(b.bookingId || "").toUpperCase() === idQ);
+      if (exact.length > 0) return exact;
+    }
+
+    return pool.filter((b) => {
+      const phoneMatch = phoneQ && phoneQ.length >= 7 && normPhone(b.phone) === phoneQ;
+      const nameMatch =
+        nameQ &&
+        nameQ.length >= 2 &&
+        String(b.patientName || "").toLowerCase().includes(nameQ);
+      if (phoneQ && nameQ) return phoneMatch || nameMatch;
+      if (phoneQ) return phoneMatch;
+      if (nameQ) return nameMatch;
+      return false;
+    });
+  }
+
+  async function cancelAppointment({
+    bookingId,
+    phone,
+    patientName,
+    reason = "Cancelled by caller",
+  } = {}) {
+    let target = null;
+    if (bookingId) {
+      target = await repo.getBooking(String(bookingId).trim().toUpperCase());
+    }
+    if (!target) {
+      const matches = await findBookings({ bookingId, phone, patientName });
+      if (matches.length === 0) {
+        return {
+          success: false,
+          notFound: true,
+          error: "Could not find an active confirmed booking matching those details.",
+        };
+      }
+      if (matches.length > 1 && !bookingId) {
+        return {
+          success: false,
+          ambiguous: true,
+          matches,
+          error: "Multiple active bookings found. Please confirm the booking reference ID.",
+        };
+      }
+      target = matches[0];
+    }
+
+    if ((target.status || "CONFIRMED").toUpperCase() === "CANCELLED") {
+      return {
+        success: false,
+        alreadyCancelled: true,
+        error: `Booking ${target.bookingId} is already cancelled.`,
+      };
+    }
+
+    const res = await repo.cancelBookingAndReleaseSlot({
+      bookingId: target.bookingId,
+      slotId: target.slotId,
+      reason: String(reason || "Cancelled by caller").trim(),
+    });
+    if (!res.ok) {
+      return { success: false, error: res.reason };
+    }
+
+    eventBus.emitEvent("booking:cancelled", {
+      booking: res.booking,
+      releasedSlotId: res.releasedSlotId,
+    });
+
+    return {
+      success: true,
+      booking: res.booking,
+      releasedSlotId: res.releasedSlotId,
+    };
+  }
+
+  async function rescheduleAppointment({
+    bookingId,
+    phone,
+    patientName,
+    newSlotId,
+    doctorId,
+    doctorName,
+    slotTime,
+    displayTime,
+    date,
+    reason = "Rescheduled by caller",
+  } = {}) {
+    let target = null;
+    if (bookingId) {
+      target = await repo.getBooking(String(bookingId).trim().toUpperCase());
+    }
+    if (!target) {
+      const matches = await findBookings({ bookingId, phone, patientName });
+      if (matches.length === 0) {
+        return {
+          success: false,
+          notFound: true,
+          error: "Could not find an active confirmed booking to reschedule.",
+        };
+      }
+      if (matches.length > 1 && !bookingId) {
+        return {
+          success: false,
+          ambiguous: true,
+          matches,
+          error: "Multiple active bookings found. Please confirm the booking reference ID.",
+        };
+      }
+      target = matches[0];
+    }
+
+    if ((target.status || "CONFIRMED").toUpperCase() !== "CONFIRMED") {
+      return {
+        success: false,
+        error: `Booking ${target.bookingId} cannot be rescheduled because its status is ${target.status}.`,
+      };
+    }
+
+    const normText = (v) =>
+      String(v || "").toLowerCase().replace(/\./g, "").replace(/\s+/g, " ").trim();
+    const normClock = (v) => {
+      const s = normText(v);
+      const iso = s.match(/t(\d{2}:\d{2})/);
+      if (iso) return iso[1];
+      const m = s.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
+      if (!m) return s;
+      let hh = Number(m[1]);
+      const mm = m[2] || "00";
+      if (m[3] === "pm" && hh < 12) hh += 12;
+      if (m[3] === "am" && hh === 12) hh = 0;
+      return `${String(hh).padStart(2, "0")}:${mm}`;
+    };
+
+    let resolvedSlot = null;
+    const allSlots = await repo.listSlots();
+    if (newSlotId) {
+      resolvedSlot = allSlots.find((s) => s.slotId === String(newSlotId).trim()) || null;
+    }
+
+    if (!resolvedSlot) {
+      const targetDate = date ? resolveDateIST(date).date : target.date;
+      const docQ = normText(doctorName || doctorId || target.doctorId);
+      const timeQ = normClock(slotTime || displayTime);
+      resolvedSlot =
+        allSlots.find((s) => {
+          if (targetDate && s.date !== targetDate) return false;
+          if (!timeQ && s.slotId === target.slotId) return false;
+          if (!timeQ && s.status !== "AVAILABLE") return false;
+          const docBase = normText(s.doctorName).replace(/^dr\s+/, "");
+          const docOk =
+            !docQ ||
+            normText(s.doctorId) === docQ ||
+            normText(s.doctorName).includes(docQ) ||
+            (docBase && docQ.includes(docBase));
+          const timeOk =
+            !timeQ ||
+            normClock(s.startTime || s.slotTime) === timeQ ||
+            normClock(s.displayTime) === timeQ;
+          return docOk && timeOk;
+        }) || null;
+    }
+
+    if (!resolvedSlot) {
+      const fallbackAvail = await checkAvailability({
+        doctorName: doctorName || undefined,
+        doctorId: doctorId || target.doctorId,
+        date: date || target.date,
+      });
+      return {
+        success: false,
+        notFoundSlot: true,
+        alternatives: (fallbackAvail.availableSlots || []).slice(0, 3),
+        error: "Requested slot was not found. Offer one of the available alternatives.",
+      };
+    }
+
+    if (resolvedSlot.slotId === target.slotId) {
+      return {
+        success: false,
+        sameSlot: true,
+        error: "Your appointment is already booked for that exact slot.",
+      };
+    }
+
+    if (resolvedSlot.status !== "AVAILABLE") {
+      const fallbackAvail = await checkAvailability({
+        doctorId: resolvedSlot.doctorId,
+        date: resolvedSlot.date,
+      });
+      return {
+        success: false,
+        slotTaken: true,
+        alternatives: (fallbackAvail.availableSlots || []).slice(0, 3),
+        error: "That slot is already taken. Offer one of the available alternatives.",
+      };
+    }
+
+    const doctor = await repo.getDoctor(resolvedSlot.doctorId);
+    const department =
+      doctor?.department || doctor?.specialty || resolvedSlot.department || target.department;
+    const newStartTime = resolvedSlot.startTime || resolvedSlot.slotTime;
+    const parsedTime = new Date(newStartTime);
+    const formattedTime = Number.isNaN(parsedTime.getTime())
+      ? resolvedSlot.displayTime
+      : new Intl.DateTimeFormat("en-IN", {
+          timeZone: "Asia/Kolkata",
+          hour: "numeric",
+          minute: "2-digit",
+        }).format(parsedTime);
+
+    const updatedFields = {
+      doctorId: resolvedSlot.doctorId,
+      doctorName: doctor?.name || resolvedSlot.doctorName,
+      department,
+      specialty: department,
+      startTime: newStartTime,
+      slotTime: newStartTime,
+      date: resolvedSlot.date,
+      displayTime: formattedTime,
+      doctorBrief: buildDoctorPreVisitBrief({
+        patientName: target.patientName,
+        age: target.age,
+        symptoms: target.symptomsSummary || target.symptoms,
+        doctorName: doctor?.name || resolvedSlot.doctorName,
+        specialty: department,
+        displayTime: formattedTime,
+      }),
+      rescheduleReason: String(reason || "Rescheduled by caller").trim(),
+    };
+
+    const tx = await repo.rescheduleBookingAtomically({
+      bookingId: target.bookingId,
+      oldSlotId: target.slotId,
+      newSlotId: resolvedSlot.slotId,
+      updatedBookingFields: updatedFields,
+    });
+
+    if (!tx.ok) {
+      const fallbackAvail = await checkAvailability({
+        doctorId: resolvedSlot.doctorId,
+        date: resolvedSlot.date,
+      });
+      return {
+        success: false,
+        slotTaken: tx.reason === "slot taken",
+        alternatives: (fallbackAvail.availableSlots || []).slice(0, 3),
+        error: tx.reason,
+      };
+    }
+
+    eventBus.emitEvent("booking:rescheduled", {
+      booking: tx.booking,
+      oldSlotId: tx.oldSlotId,
+      newSlotId: tx.newSlotId,
+    });
+
+    return {
+      success: true,
+      booking: tx.booking,
+      oldSlotId: tx.oldSlotId,
+      newSlotId: tx.newSlotId,
+    };
+  }
+
   return {
     checkAvailability,
     bookAppointment,
     bookDemoAppointment,
+    findBookings,
+    cancelAppointment,
+    rescheduleAppointment,
     escalateEmergency,
     logCall,
     upsertActiveCall,

@@ -16,7 +16,15 @@ import {
 
 const CACHE_TTL_MS = 60_000;
 const CALL_LOG_TTL_SECONDS = 7 * 24 * 60 * 60;
-const CALL_OUTCOMES = ["IN_PROGRESS", "BOOKED", "EMERGENCY", "INFO", "DROPPED"];
+const CALL_OUTCOMES = [
+  "IN_PROGRESS",
+  "BOOKED",
+  "RESCHEDULED",
+  "CANCELLED",
+  "EMERGENCY",
+  "INFO",
+  "DROPPED",
+];
 
 function createTtlCache(ttlMs = CACHE_TTL_MS) {
   const store = new Map();
@@ -186,6 +194,153 @@ export function createDynamoDao() {
     }
   }
 
+  async function getBooking(bookingId) {
+    if (!bookingId) return null;
+    const { Item } = await docClient.send(
+      new GetCommand({ TableName: t.bookings, Key: { bookingId } })
+    );
+    return Item || null;
+  }
+
+  async function cancelBookingAndReleaseSlot({ bookingId, slotId, reason = "Cancelled by caller" }) {
+    if (!bookingId || !slotId) {
+      return { ok: false, reason: "bookingId and slotId are required." };
+    }
+    const now = new Date().toISOString();
+    try {
+      await docClient.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: t.bookings,
+                Key: { bookingId },
+                UpdateExpression:
+                  "SET #status = :cancelled, cancelledAt = :now, cancelReason = :reason, updatedAt = :now",
+                ConditionExpression: "#status = :confirmed",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":cancelled": "CANCELLED",
+                  ":confirmed": "CONFIRMED",
+                  ":now": now,
+                  ":reason": reason,
+                },
+              },
+            },
+            {
+              Update: {
+                TableName: t.slots,
+                Key: { slotId },
+                UpdateExpression: "SET #status = :available REMOVE bookingId",
+                ConditionExpression: "bookingId = :bookingId",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":available": "AVAILABLE",
+                  ":bookingId": bookingId,
+                },
+              },
+            },
+          ],
+        })
+      );
+      const updated = await getBooking(bookingId);
+      return { ok: true, booking: updated, releasedSlotId: slotId };
+    } catch (err) {
+      if (
+        err.name === "TransactionCanceledException" ||
+        err.name === "ConditionalCheckFailedException"
+      ) {
+        return { ok: false, reason: "Booking is already cancelled or slot mismatch." };
+      }
+      throw err;
+    }
+  }
+
+  async function rescheduleBookingAtomically({
+    bookingId,
+    oldSlotId,
+    newSlotId,
+    updatedBookingFields,
+  }) {
+    if (!bookingId || !oldSlotId || !newSlotId) {
+      return { ok: false, reason: "bookingId, oldSlotId, and newSlotId are required." };
+    }
+    if (oldSlotId === newSlotId) {
+      return { ok: false, reason: "New slot must be different from the current slot." };
+    }
+    const now = new Date().toISOString();
+    try {
+      await docClient.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: t.slots,
+                Key: { slotId: oldSlotId },
+                UpdateExpression: "SET #status = :available REMOVE bookingId",
+                ConditionExpression: "bookingId = :bookingId",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":available": "AVAILABLE",
+                  ":bookingId": bookingId,
+                },
+              },
+            },
+            {
+              Update: {
+                TableName: t.slots,
+                Key: { slotId: newSlotId },
+                UpdateExpression: "SET #status = :booked, bookingId = :bookingId",
+                ConditionExpression: "#status = :available",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":booked": "BOOKED",
+                  ":available": "AVAILABLE",
+                  ":bookingId": bookingId,
+                },
+              },
+            },
+            {
+              Update: {
+                TableName: t.bookings,
+                Key: { bookingId },
+                UpdateExpression:
+                  "SET slotId = :newSlotId, doctorId = :doctorId, doctorName = :doctorName, department = :department, specialty = :specialty, startTime = :startTime, slotTime = :slotTime, #date = :date, displayTime = :displayTime, doctorBrief = :doctorBrief, rescheduledAt = :now, rescheduledFromSlotId = :oldSlotId, updatedAt = :now",
+                ConditionExpression: "#status = :confirmed",
+                ExpressionAttributeNames: { "#date": "date", "#status": "status" },
+                ExpressionAttributeValues: {
+                  ":confirmed": "CONFIRMED",
+                  ":newSlotId": newSlotId,
+                  ":oldSlotId": oldSlotId,
+                  ":doctorId": updatedBookingFields.doctorId,
+                  ":doctorName": updatedBookingFields.doctorName,
+                  ":department": updatedBookingFields.department,
+                  ":specialty": updatedBookingFields.specialty,
+                  ":startTime": updatedBookingFields.startTime,
+                  ":slotTime": updatedBookingFields.slotTime,
+                  ":date": updatedBookingFields.date,
+                  ":displayTime": updatedBookingFields.displayTime,
+                  ":doctorBrief": updatedBookingFields.doctorBrief,
+                  ":now": now,
+                },
+              },
+            },
+          ],
+        })
+      );
+      const updated = await getBooking(bookingId);
+      return { ok: true, booking: updated, oldSlotId, newSlotId };
+    } catch (err) {
+      if (
+        err.name === "TransactionCanceledException" ||
+        err.name === "ConditionalCheckFailedException"
+      ) {
+        return { ok: false, reason: "slot taken" };
+      }
+      throw err;
+    }
+  }
+
   async function listBookings({ date } = {}) {
     const dates = date ? [date] : getDateWindowIST(5);
     const results = await Promise.all(
@@ -265,6 +420,9 @@ export function createDynamoDao() {
     getDoctor,
     listSlots,
     bookSlotAndSaveBooking,
+    getBooking,
+    cancelBookingAndReleaseSlot,
+    rescheduleBookingAtomically,
     listBookings,
     saveCallLog,
     getCallLog,
@@ -316,6 +474,69 @@ export function createMemoryDao() {
       const saved = structuredClone(booking);
       bookings.push(saved);
       return { ok: true, booking: saved };
+    },
+    async getBooking(bookingId) {
+      if (!bookingId) return null;
+      return structuredClone(
+        bookings.find((b) => b.bookingId === bookingId) || null
+      );
+    },
+    async cancelBookingAndReleaseSlot({ bookingId, slotId, reason = "Cancelled by caller" }) {
+      const booking = bookings.find((b) => b.bookingId === bookingId);
+      if (!booking) return { ok: false, reason: "Booking not found." };
+      if (booking.status === "CANCELLED") {
+        return { ok: false, reason: "Booking is already cancelled." };
+      }
+      const targetSlotId = slotId || booking.slotId;
+      const slot = slots.find((s) => s.slotId === targetSlotId);
+      if (slot && slot.bookingId === bookingId) {
+        slot.status = "AVAILABLE";
+        delete slot.bookingId;
+      }
+      const now = new Date().toISOString();
+      booking.status = "CANCELLED";
+      booking.cancelledAt = now;
+      booking.cancelReason = reason;
+      booking.updatedAt = now;
+      return { ok: true, booking: structuredClone(booking), releasedSlotId: targetSlotId };
+    },
+    async rescheduleBookingAtomically({
+      bookingId,
+      oldSlotId,
+      newSlotId,
+      updatedBookingFields,
+    }) {
+      const booking = bookings.find((b) => b.bookingId === bookingId);
+      if (!booking || booking.status !== "CONFIRMED") {
+        return { ok: false, reason: "Confirmed booking not found." };
+      }
+      if (oldSlotId === newSlotId) {
+        return { ok: false, reason: "New slot must be different from the current slot." };
+      }
+      const newSlot = slots.find((s) => s.slotId === newSlotId);
+      if (!newSlot || newSlot.status !== "AVAILABLE") {
+        return { ok: false, reason: "slot taken" };
+      }
+      const oldSlot = slots.find((s) => s.slotId === (oldSlotId || booking.slotId));
+      if (oldSlot && oldSlot.bookingId === bookingId) {
+        oldSlot.status = "AVAILABLE";
+        delete oldSlot.bookingId;
+      }
+      newSlot.status = "BOOKED";
+      newSlot.bookingId = bookingId;
+      const now = new Date().toISOString();
+      Object.assign(booking, updatedBookingFields, {
+        slotId: newSlotId,
+        rescheduledFromSlotId: oldSlotId || booking.slotId,
+        rescheduledAt: now,
+        updatedAt: now,
+      });
+      return {
+        ok: true,
+        booking: structuredClone(booking),
+        oldSlotId: oldSlotId || booking.slotId,
+        newSlotId,
+      };
     },
     async listBookings({ date } = {}) {
       return structuredClone(

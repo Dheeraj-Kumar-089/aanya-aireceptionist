@@ -43,6 +43,50 @@ export async function createBooking(req, res, next) {
   }
 }
 
+export async function lookupBookings(req, res, next) {
+  try {
+    const { bookingId, phone, patientName } = req.query;
+    const bookings = await clinicService.findBookings({
+      bookingId,
+      phone,
+      patientName,
+    });
+    return res.status(200).json({ success: true, bookings });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function cancelBookingRoute(req, res, next) {
+  try {
+    const { bookingId } = req.params;
+    const { reason } = req.body || {};
+    const result = await clinicService.cancelAppointment({ bookingId, reason });
+    if (!result.success) {
+      return res.status(result.notFound ? 404 : 409).json(result);
+    }
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function rescheduleBookingRoute(req, res, next) {
+  try {
+    const { bookingId } = req.params;
+    const result = await clinicService.rescheduleAppointment({
+      ...(req.body || {}),
+      bookingId,
+    });
+    if (!result.success) {
+      return res.status(result.notFound ? 404 : 409).json(result);
+    }
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function createDemoBooking(req, res, next) {
   try {
     const result = await clinicService.bookDemoAppointment(req.body || {});

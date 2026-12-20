@@ -1,5 +1,6 @@
 import express from "express";
 import {
+  cancelBookingRoute,
   createBooking,
   createDemoBooking,
   getAdvisories,
@@ -15,6 +16,8 @@ import {
   handleCleanupStaleCalls,
   handleEndCall,
   handleInternalReminder,
+  lookupBookings,
+  rescheduleBookingRoute,
   streamEvents,
 } from "../controllers/clinic.controller.js";
 import { validateCreateBooking } from "../validator/clinic.validator.js";
@@ -24,7 +27,10 @@ const router = express.Router();
 router.get("/doctors", getDoctors);
 router.get("/slots", getSlots);
 router.get("/bookings", getBookings);
+router.get("/bookings/lookup", lookupBookings);
 router.post("/bookings", validateCreateBooking, createBooking);
+router.post("/bookings/:bookingId/cancel", cancelBookingRoute);
+router.post("/bookings/:bookingId/reschedule", rescheduleBookingRoute);
 router.post("/demo/book", createDemoBooking);
 router.get("/escalations", getEscalations);
 router.get("/call-logs", getCallLogs);
