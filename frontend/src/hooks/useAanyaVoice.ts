@@ -103,6 +103,8 @@ export function useAanyaVoice({
 
   const wsRef = useRef<WebSocket | null>(null);
   const awaitingWsResponseRef = useRef(false);
+  const processingTimerRef = useRef<number | null>(null);
+  const listenGenRef = useRef(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
@@ -178,6 +180,8 @@ export function useAanyaVoice({
       !enableVad ||
       isListeningRef.current ||
       !isSpeakingRef.current ||
+      (typeof document !== "undefined" &&
+        (document.hidden || !document.hasFocus())) ||
       !navigator.mediaDevices?.getUserMedia ||
       typeof AudioContext === "undefined"
     ) {
@@ -240,6 +244,13 @@ export function useAanyaVoice({
           return;
         }
         if (data.type === "speech_start" && data.reason === "barge_in") {
+          if (
+            typeof document !== "undefined" &&
+            (document.hidden || !document.hasFocus())
+          ) {
+            stopBargeInMonitor();
+            return;
+          }
           stopSpeaking();
           if (autoRestartOnBargeInRef.current && !isListeningRef.current) {
             void startListeningRef.current();
@@ -431,7 +442,15 @@ export function useAanyaVoice({
     }
   }, []);
 
+  const clearProcessingTimer = useCallback(() => {
+    if (processingTimerRef.current !== null) {
+      window.clearTimeout(processingTimerRef.current);
+      processingTimerRef.current = null;
+    }
+  }, []);
+
   const closeActiveSocket = useCallback(() => {
+    clearProcessingTimer();
     const existing = wsRef.current;
     wsRef.current = null;
     awaitingWsResponseRef.current = false;
@@ -441,7 +460,35 @@ export function useAanyaVoice({
       existing.onclose = null;
       existing.close();
     }
-  }, []);
+  }, [clearProcessingTimer]);
+
+  const cancelProcessing = useCallback(() => {
+    listenGenRef.current += 1;
+    clearProcessingTimer();
+    isListeningRef.current = false;
+    setIsListening(false);
+    setPartialTranscript("");
+    stopSpeaking();
+    cleanupCapture();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    const existing = wsRef.current;
+    if (existing && existing.readyState === WebSocket.OPEN) {
+      try {
+        existing.send(JSON.stringify({ type: "cancel" }));
+      } catch {
+        // ignore
+      }
+    }
+    closeActiveSocket();
+    setIsProcessing(false);
+  }, [cleanupCapture, clearProcessingTimer, closeActiveSocket, stopSpeaking]);
 
   const startBrowserSpeechFallback = useCallback(() => {
     type SpeechRecCtor = new () => {
@@ -521,6 +568,7 @@ export function useAanyaVoice({
   }, [language, onError, onTranscriptFallback]);
 
   const stopListening = useCallback(async () => {
+    listenGenRef.current += 1;
     isListeningRef.current = false;
     setIsListening(false);
 
@@ -536,6 +584,15 @@ export function useAanyaVoice({
     if (ws && ws.readyState === WebSocket.OPEN) {
       awaitingWsResponseRef.current = true;
       setIsProcessing(true);
+      clearProcessingTimer();
+      processingTimerRef.current = window.setTimeout(() => {
+        if (awaitingWsResponseRef.current) {
+          closeActiveSocket();
+          setIsProcessing(false);
+          setPartialTranscript("");
+          onError("Response took too long. Please tap to talk again.");
+        }
+      }, 16000);
       ws.send(JSON.stringify({ type: "stop" }));
       return;
     }
@@ -567,6 +624,8 @@ export function useAanyaVoice({
     }
   }, [
     cleanupCapture,
+    clearProcessingTimer,
+    closeActiveSocket,
     language,
     onError,
     onVoiceTurnResult,
@@ -578,10 +637,14 @@ export function useAanyaVoice({
   const startListening = useCallback(async () => {
     stopSpeaking();
     closeActiveSocket();
+    clearProcessingTimer();
     setIsProcessing(false);
     setPartialTranscript("");
     setIsUserSpeaking(false);
     pcmChunksRef.current = [];
+
+    const myListenGen = listenGenRef.current + 1;
+    listenGenRef.current = myListenGen;
 
     if (
       !navigator.mediaDevices?.getUserMedia ||
@@ -601,6 +664,14 @@ export function useAanyaVoice({
           autoGainControl: true,
         },
       });
+      if (
+        listenGenRef.current !== myListenGen ||
+        (typeof document !== "undefined" &&
+          (document.hidden || !document.hasFocus()))
+      ) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
 
       const ctx = new AudioContext();
@@ -609,6 +680,18 @@ export function useAanyaVoice({
       }
       audioCtxRef.current = ctx;
       await ctx.audioWorklet.addModule("/pcm-worklet.js");
+
+      if (
+        listenGenRef.current !== myListenGen ||
+        (typeof document !== "undefined" &&
+          (document.hidden || !document.hasFocus()))
+      ) {
+        stream.getTracks().forEach((t) => t.stop());
+        void ctx.close().catch(() => {});
+        mediaStreamRef.current = null;
+        audioCtxRef.current = null;
+        return;
+      }
 
       const source = ctx.createMediaStreamSource(stream);
       const workletNode = new AudioWorkletNode(ctx, "pcm-16k-processor");
@@ -705,7 +788,34 @@ export function useAanyaVoice({
               allowTtsFallback: true,
             });
             onVoiceTurnResult(msg);
+          } else if (msg.type === "no_speech") {
+            clearProcessingTimer();
+            isListeningRef.current = false;
+            setIsListening(false);
+            setIsProcessing(false);
+            setPartialTranscript("");
+            cleanupCapture();
+            closeActiveSocket();
+            onError("Didn't catch that. Tap to talk again.");
+          } else if (msg.type === "turn_error") {
+            clearProcessingTimer();
+            isListeningRef.current = false;
+            setIsListening(false);
+            setIsProcessing(false);
+            setPartialTranscript("");
+            cleanupCapture();
+            closeActiveSocket();
+            onError(msg.message || "Could not finish your request. Please try again.");
+          } else if (msg.type === "cancelled") {
+            clearProcessingTimer();
+            isListeningRef.current = false;
+            setIsListening(false);
+            setIsProcessing(false);
+            setPartialTranscript("");
+            cleanupCapture();
+            closeActiveSocket();
           } else if (msg.type === "stt_unavailable") {
+            clearProcessingTimer();
             isListeningRef.current = false;
             setIsListening(false);
             setIsProcessing(false);
@@ -724,6 +834,7 @@ export function useAanyaVoice({
       };
 
       ws.onclose = () => {
+        clearProcessingTimer();
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
@@ -738,9 +849,11 @@ export function useAanyaVoice({
     }
   }, [
     cleanupCapture,
+    clearProcessingTimer,
     closeActiveSocket,
     enableVad,
     language,
+    onError,
     onVoiceTurnResult,
     playReplyAudio,
     sessionId,
@@ -782,8 +895,55 @@ export function useAanyaVoice({
     }
   }, [cleanupCapture, closeActiveSocket, language, startBrowserSpeechFallback]);
 
+  // Immediately stop listening / barge-in mic when user switches tab or app window (e.g. WhatsApp)
+  useEffect(() => {
+    const pauseMicForBackground = () => {
+      if (isListeningRef.current) {
+        listenGenRef.current += 1;
+        isListeningRef.current = false;
+        setIsListening(false);
+        setPartialTranscript("");
+        cleanupCapture();
+        if (recognitionRef.current) {
+          try {
+            recognitionRef.current.stop();
+          } catch {
+            // ignore
+          }
+          recognitionRef.current = null;
+        }
+        const existing = wsRef.current;
+        if (existing && existing.readyState === WebSocket.OPEN) {
+          try {
+            existing.send(JSON.stringify({ type: "cancel" }));
+          } catch {
+            // ignore
+          }
+        }
+        closeActiveSocket();
+        setIsProcessing(false);
+      }
+      stopBargeInMonitor();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) pauseMicForBackground();
+    };
+    const onWindowBlur = () => {
+      pauseMicForBackground();
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [cleanupCapture, closeActiveSocket, stopBargeInMonitor]);
+
   useEffect(() => {
     return () => {
+      clearProcessingTimer();
       stopSpeaking();
       cleanupCapture();
       if (recognitionRef.current) {
@@ -792,7 +952,7 @@ export function useAanyaVoice({
       }
       closeActiveSocket();
     };
-  }, [cleanupCapture, closeActiveSocket, stopSpeaking]);
+  }, [cleanupCapture, clearProcessingTimer, closeActiveSocket, stopSpeaking]);
 
   return {
     isListening,
@@ -803,6 +963,7 @@ export function useAanyaVoice({
     voiceMode,
     startListening,
     stopListening,
+    cancelProcessing,
     stopSpeaking,
     playReplyAudio,
   };

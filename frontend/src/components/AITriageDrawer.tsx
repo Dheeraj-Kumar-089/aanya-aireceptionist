@@ -237,6 +237,7 @@ export function AnayaReceptionistPanel({
     partialTranscript,
     startListening,
     stopListening,
+    cancelProcessing,
     stopSpeaking,
     playReplyAudio,
   } = useAanyaVoice({
@@ -353,15 +354,30 @@ export function AnayaReceptionistPanel({
   }, [messages, isBusy, partialTranscript]);
 
   const handleToggleMic = useCallback(() => {
-    if (isLocked || isBusy) return;
+    if (isLocked) return;
     setError(null);
+    if (isProcessing) {
+      cancelProcessing();
+      setIsSending(false);
+      return;
+    }
+    if (isSending) return;
     if (isListening) {
-      stopListening();
+      void stopListening();
       return;
     }
     stopSpeaking();
     void startListening();
-  }, [isBusy, isListening, isLocked, startListening, stopListening, stopSpeaking]);
+  }, [
+    cancelProcessing,
+    isListening,
+    isLocked,
+    isProcessing,
+    isSending,
+    startListening,
+    stopListening,
+    stopSpeaking,
+  ]);
 
   const handleLanguageChange = useCallback(
     (nextLang: VoiceLanguage) => {
@@ -379,6 +395,7 @@ export function AnayaReceptionistPanel({
   );
 
   const handleReset = useCallback(() => {
+    cancelProcessing();
     stopListening();
     stopSpeaking();
     if (sessionId) {
@@ -391,7 +408,7 @@ export function AnayaReceptionistPanel({
     setLatestBooking(null);
     setEmergencyInfo(null);
     setIsSending(false);
-  }, [language, sessionId, stopListening, stopSpeaking]);
+  }, [cancelProcessing, language, sessionId, stopListening, stopSpeaking]);
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => {
@@ -768,6 +785,18 @@ export function AnayaReceptionistPanel({
                 <span className="clinic-mono text-[11px] uppercase tracking-[0.04em]">
                   Aanya is processing...
                 </span>
+                {isProcessing && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelProcessing();
+                      setIsSending(false);
+                    }}
+                    className="ml-1 border border-[#B91C1C]/40 bg-[#FEF2F2] px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#B91C1C] transition-colors hover:bg-[#FEE2E2]"
+                  >
+                    Stop
+                  </button>
+                )}
               </div>
             </motion.div>
           )}
@@ -857,23 +886,37 @@ export function AnayaReceptionistPanel({
       {/* Docked Input Console */}
       <div className="space-y-2 border-t border-[#D2DDD6] bg-white p-3">
         <TactileButton
-          variant={isListening ? "danger" : isLocked ? "ghost" : "primary"}
+          variant={
+            isListening || isProcessing
+              ? "danger"
+              : isLocked
+              ? "ghost"
+              : "primary"
+          }
           size="lg"
           onClick={handleToggleMic}
-          disabled={isBusy || isLocked}
-          aria-label={isListening ? "Stop listening" : "Tap to talk"}
+          disabled={isLocked || (isSending && !isProcessing)}
+          aria-label={
+            isProcessing
+              ? "Stop processing"
+              : isListening
+              ? "Stop listening"
+              : "Tap to talk"
+          }
           className={`w-full justify-between px-4 ${
             isLocked ? "bg-[#EBF2EE] text-[#64748B]" : ""
           }`}
         >
           <span className="inline-flex items-center gap-2">
-            {isListening ? (
+            {isListening || isProcessing ? (
               <MicrophoneSlash size={17} weight="fill" aria-hidden="true" />
             ) : (
               <Microphone size={17} weight="regular" aria-hidden="true" />
             )}
             <span className="text-[12.5px] font-semibold uppercase tracking-[0.04em]">
-              {isListening
+              {isProcessing
+                ? "Stop waiting (cancel)"
+                : isListening
                 ? isUserSpeaking
                   ? "Listening — pause to send"
                   : "Tap to stop listening"
