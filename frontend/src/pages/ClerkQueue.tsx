@@ -1,26 +1,37 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Link } from "react-router-dom";
+import { AnimatePresence, motion } from "motion/react";
 import {
-  AlertTriangle,
-  ArrowLeft,
+  ArrowsClockwise,
+  Broadcast,
   CalendarCheck,
-  CheckCircle2,
+  CheckCircle,
   Clock,
   FileText,
-  Loader2,
   Phone,
   PhoneCall,
-  PhoneOff,
-  Radio,
-  RefreshCw,
-  ShieldAlert,
+  PhoneDisconnect,
+  ShieldCheck,
+  ShieldWarning,
   Snowflake,
+  SortAscending,
   Stethoscope,
-  WifiOff,
+  Warning,
+  WifiSlash,
   X,
-} from "lucide-react";
+} from "@phosphor-icons/react";
+import { TopCommandHeader } from "@/components/navigation/NavigationShell";
+import {
+  AnimatedNumber,
+  ClinicalLoader,
+  GsapStaggerGroup,
+  LivePulseSquare,
+  MotionTabs,
+  PageTransition,
+  SWISS_EASE,
+  TactileButton,
+} from "@/components/motion/MotionPrimitives";
 import {
   acknowledgeAlert,
   eventsUrl,
@@ -37,6 +48,22 @@ import {
 } from "@/services/triageService";
 
 type SseStatus = "connecting" | "live" | "polling";
+type OutcomeFilter =
+  | "ALL"
+  | "EMERGENCY"
+  | "BOOKED"
+  | "DROPPED"
+  | "IN_PROGRESS"
+  | "INFO";
+type SortOrder = "NEWEST" | "OLDEST" | "PRIORITY";
+
+const OUTCOME_PRIORITY: Record<string, number> = {
+  EMERGENCY: 0,
+  IN_PROGRESS: 1,
+  DROPPED: 2,
+  BOOKED: 3,
+  INFO: 4,
+};
 
 interface EventEnvelope<T> {
   type: string;
@@ -111,10 +138,10 @@ function formatISTDateTime(iso?: string): string {
 function formatISTClock(date = new Date()): string {
   return date.toLocaleTimeString("en-IN", {
     timeZone: "Asia/Kolkata",
-    hour: "numeric",
+    hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: true,
+    hour12: false,
   });
 }
 
@@ -124,10 +151,10 @@ function maskPhone(phone?: string): string {
   if (!digits) return "—";
   const normalized = digits.length > 10 ? digits.slice(-10) : digits;
   if (normalized.length >= 7) {
-    return `${normalized.slice(0, 5)}...${normalized.slice(-2)}`;
+    return `${normalized.slice(0, 5)}···${normalized.slice(-2)}`;
   }
   if (normalized.length >= 4) {
-    return `${normalized.slice(0, 2)}...${normalized.slice(-2)}`;
+    return `${normalized.slice(0, 2)}···${normalized.slice(-2)}`;
   }
   return `${normalized.slice(0, 1)}***`;
 }
@@ -137,44 +164,44 @@ function getLanguageBadge(lang?: string): { label: string; className: string } {
   if (lower.startsWith("hi")) {
     return {
       label: "हिन्दी",
-      className: "border-orange-200 bg-orange-50 text-orange-800",
+      className: "border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]",
     };
   }
   if (lower.startsWith("en")) {
     return {
       label: "EN",
-      className: "border-sky-200 bg-sky-50 text-sky-800",
+      className: "border-[#15803D]/35 bg-[#ECFDF5] text-[#15803D]",
     };
   }
   return {
-    label: "Auto",
-    className: "border-slate-200 bg-slate-100 text-slate-700",
+    label: "AUTO",
+    className: "border-[#D2DDD6] bg-[#F4F7F5] text-[#475569]",
   };
 }
 
 function getOutcomeBadgeClass(outcome: string): string {
   switch (outcome.toUpperCase()) {
     case "EMERGENCY":
-      return "bg-red-600 text-white";
+      return "border-[#B91C1C] bg-[#B91C1C] text-white";
     case "BOOKED":
-      return "bg-emerald-100 text-emerald-800";
+      return "border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D]";
     case "DROPPED":
-      return "bg-amber-100 text-amber-900";
+      return "border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]";
     case "IN_PROGRESS":
-      return "bg-sky-100 text-sky-800";
+      return "border-[#15803D]/40 bg-[#ECFDF5] text-[#15803D]";
     default:
-      return "bg-slate-200 text-slate-700";
+      return "border-[#D2DDD6] bg-[#EBF2EE] text-[#475569]";
   }
 }
 
 function getAdvisoryStyle(severity: string): string {
   switch (severity) {
     case "critical":
-      return "border-red-300 bg-red-50 text-red-950";
+      return "border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2]/60 text-[#7F1D1D]";
     case "warning":
-      return "border-amber-300 bg-amber-50 text-amber-950";
+      return "border-l-[3px] border-l-[#D97706] bg-[#FFFBEB]/70 text-[#78350F]";
     default:
-      return "border-sky-200 bg-sky-50 text-sky-950";
+      return "border-l-[3px] border-l-[#15803D] bg-[#F8FBF9] text-[#0F172A]";
   }
 }
 
@@ -205,6 +232,8 @@ export default function ClerkQueue() {
   const [advisories, setAdvisories] = useState<Advisory[]>([]);
   const [slots, setSlots] = useState<ClinicSlot[]>([]);
   const [selectedDoctorId, setSelectedDoctorId] = useState<string>("ALL");
+  const [selectedOutcome, setSelectedOutcome] = useState<OutcomeFilter>("ALL");
+  const [sortBy, setSortBy] = useState<SortOrder>("NEWEST");
   const [selectedBriefId, setSelectedBriefId] = useState<string | null>(null);
   const [acknowledgingId, setAcknowledgingId] = useState<string | null>(null);
   const [resolvingCallId, setResolvingCallId] = useState<string | null>(null);
@@ -213,8 +242,15 @@ export default function ClerkQueue() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string>("");
+  const [istClock, setIstClock] = useState<string>(() => formatISTClock());
 
   const retryDelayRef = useRef<number>(3000);
+
+  // Subtle ticking IST clock in header
+  useEffect(() => {
+    const id = window.setInterval(() => setIstClock(formatISTClock()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const applyDashboardSnapshot = useCallback((dash: DashboardData) => {
     setDoctors(dash.doctors || []);
@@ -254,7 +290,7 @@ export default function ClerkQueue() {
         const message =
           err instanceof Error
             ? err.message
-            : "Could not load dashboard data. Make sure the backend server is running.";
+            : "Could not load clinic dashboard right now. Please try refreshing.";
         setError(message);
       } finally {
         setIsLoading(false);
@@ -454,7 +490,11 @@ export default function ClerkQueue() {
         setEscalations((prev) =>
           prev.map((e) =>
             e.callId === callId
-              ? { ...e, acknowledged: true, acknowledgedAt: new Date().toISOString() }
+              ? {
+                  ...e,
+                  acknowledged: true,
+                  acknowledgedAt: new Date().toISOString(),
+                }
               : e
           )
         );
@@ -502,12 +542,12 @@ export default function ClerkQueue() {
   const acknowledgedAlerts = useMemo(
     () =>
       escalations.filter(
-        (esc) => Boolean(esc.acknowledged) || esc.escalationStatus === "ACKNOWLEDGED"
+        (esc) =>
+          Boolean(esc.acknowledged) || esc.escalationStatus === "ACKNOWLEDGED"
       ),
     [escalations]
   );
 
-  // Merge callLogs, escalations, and unmatched bookings into a single Call Table
   const callTableRows = useMemo<CallTableRow[]>(() => {
     const bookingsById = new Map(bookings.map((b) => [b.bookingId, b]));
     const logsById = new Map<string, CallLog>();
@@ -545,7 +585,8 @@ export default function ClerkQueue() {
         id: log.callId,
         callId: log.callId,
         bookingId: linkedBooking?.bookingId || log.bookingId || null,
-        timestamp: log.updatedAt || log.createdAt || linkedBooking?.createdAt || "",
+        timestamp:
+          log.updatedAt || log.createdAt || linkedBooking?.createdAt || "",
         language: log.language,
         patientName: log.callerName || linkedBooking?.patientName || "Caller",
         age: log.callerAge ?? linkedBooking?.age ?? null,
@@ -576,7 +617,6 @@ export default function ClerkQueue() {
       });
     }
 
-    // Include standalone bookings (e.g. from POST /api/demo/book) not yet in callLogs
     for (const b of bookings) {
       if (matchedBookingIds.has(b.bookingId)) continue;
       rows.push({
@@ -606,7 +646,7 @@ export default function ClerkQueue() {
     });
   }, [bookings, callLogs, escalations]);
 
-  const filteredRows = useMemo(
+  const doctorFilteredRows = useMemo(
     () =>
       selectedDoctorId === "ALL"
         ? callTableRows
@@ -615,6 +655,126 @@ export default function ClerkQueue() {
           ),
     [callTableRows, selectedDoctorId]
   );
+
+  const outcomeCounts = useMemo(() => {
+    const counts: Record<OutcomeFilter, number> = {
+      ALL: doctorFilteredRows.length,
+      EMERGENCY: 0,
+      BOOKED: 0,
+      DROPPED: 0,
+      IN_PROGRESS: 0,
+      INFO: 0,
+    };
+    for (const row of doctorFilteredRows) {
+      const key = row.outcome.toUpperCase() as OutcomeFilter;
+      if (key in counts && key !== "ALL") {
+        counts[key] += 1;
+      } else {
+        counts.INFO += 1;
+      }
+    }
+    return counts;
+  }, [doctorFilteredRows]);
+
+  const filteredRows = useMemo(() => {
+    const base =
+      selectedOutcome === "ALL"
+        ? doctorFilteredRows
+        : doctorFilteredRows.filter((row) => {
+            const normalized = row.outcome.toUpperCase();
+            if (selectedOutcome === "INFO") {
+              return (
+                normalized === "INFO" ||
+                !(normalized in OUTCOME_PRIORITY)
+              );
+            }
+            return normalized === selectedOutcome;
+          });
+
+    return [...base].sort((a, b) => {
+      const tA = new Date(a.timestamp).getTime() || 0;
+      const tB = new Date(b.timestamp).getTime() || 0;
+      if (sortBy === "OLDEST") return tA - tB;
+      if (sortBy === "PRIORITY") {
+        const pA = OUTCOME_PRIORITY[a.outcome.toUpperCase()] ?? 9;
+        const pB = OUTCOME_PRIORITY[b.outcome.toUpperCase()] ?? 9;
+        if (pA !== pB) return pA - pB;
+        return tB - tA;
+      }
+      return tB - tA;
+    });
+  }, [doctorFilteredRows, selectedOutcome, sortBy]);
+
+  const outcomeTabOptions = useMemo(
+    () => [
+      {
+        value: "ALL" as OutcomeFilter,
+        label: "All",
+        badge: (
+          <span className="clinic-mono text-[10px] opacity-75">
+            {outcomeCounts.ALL}
+          </span>
+        ),
+      },
+      {
+        value: "EMERGENCY" as OutcomeFilter,
+        label: "Emergency",
+        badge: (
+          <span
+            className={`clinic-mono text-[10px] ${
+              selectedOutcome !== "EMERGENCY" && outcomeCounts.EMERGENCY > 0
+                ? "font-semibold text-[#B91C1C]"
+                : "opacity-75"
+            }`}
+          >
+            {outcomeCounts.EMERGENCY}
+          </span>
+        ),
+      },
+      {
+        value: "BOOKED" as OutcomeFilter,
+        label: "Booked",
+        badge: (
+          <span className="clinic-mono text-[10px] opacity-75">
+            {outcomeCounts.BOOKED}
+          </span>
+        ),
+      },
+      {
+        value: "DROPPED" as OutcomeFilter,
+        label: "Dropped",
+        badge: (
+          <span className="clinic-mono text-[10px] opacity-75">
+            {outcomeCounts.DROPPED}
+          </span>
+        ),
+      },
+      {
+        value: "IN_PROGRESS" as OutcomeFilter,
+        label: "In Progress",
+        badge: (
+          <span className="clinic-mono text-[10px] opacity-75">
+            {outcomeCounts.IN_PROGRESS}
+          </span>
+        ),
+      },
+      {
+        value: "INFO" as OutcomeFilter,
+        label: "Info",
+        badge: (
+          <span className="clinic-mono text-[10px] opacity-75">
+            {outcomeCounts.INFO}
+          </span>
+        ),
+      },
+    ],
+    [outcomeCounts, selectedOutcome]
+  );
+
+  const hasActiveFilters =
+    selectedDoctorId !== "ALL" ||
+    selectedOutcome !== "ALL" ||
+    sortBy !== "NEWEST";
 
   const filteredSlots = useMemo(
     () =>
@@ -629,730 +789,900 @@ export default function ClerkQueue() {
     [callTableRows, selectedBriefId]
   );
 
-  return (
-    <div className="min-h-dvh bg-slate-50 pb-[env(safe-area-inset-bottom)] text-slate-900">
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-sky-100 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-8">
-          <div className="flex items-center gap-3">
-            <Link
-              to="/"
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Caller Desk
-            </Link>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-extrabold text-slate-900">
-                  Staff Dashboard — Aanya Winter Care Clinic
-                </h1>
-                <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
-                  Demo data
-                </span>
-                <span className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-                  Demo staff view
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                Delhi OPD • Live Calls, Bookings &amp; Emergency Escalations (IST)
-                {lastUpdated ? ` • Updated ${lastUpdated}` : ""}
-              </p>
-            </div>
-          </div>
+  const doctorTabOptions = useMemo(
+    () => [
+      { value: "ALL", label: `All Doctors (${doctors.length})` },
+      ...doctors.map((doc) => ({
+        value: doc.doctorId,
+        label: doc.name,
+        badge: (
+          <span className="clinic-mono hidden text-[10px] opacity-75 sm:inline">
+            {doc.specialty.split(" ")[0].toUpperCase()}
+          </span>
+        ),
+      })),
+    ],
+    [doctors]
+  );
 
-          <div className="flex items-center gap-2">
+  return (
+    <div className="min-h-dvh bg-[#F4F7F5] pb-[env(safe-area-inset-bottom)] text-[#0F172A]">
+      {/* Unified 52px Top Command Header */}
+      <TopCommandHeader
+        subtitle="Staff Operations"
+        rightSlot={
+          <>
+            <span className="clinic-mono hidden text-[11px] font-medium text-[#475569] lg:inline">
+              {istClock} IST
+            </span>
+
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold ${
+              className={`clinic-badge ${
                 sseStatus === "live"
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                  : "border-amber-200 bg-amber-50 text-amber-900"
+                  ? "border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D]"
+                  : "border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]"
               }`}
               title={
                 sseStatus === "live"
-                  ? "Connected to /api/events SSE stream"
-                  : "Polling /api/dashboard every 2 seconds"
+                  ? "Receiving live clinic updates"
+                  : "Automatically refreshing clinic updates"
               }
             >
               {sseStatus === "live" ? (
                 <>
-                  <Radio className="h-3.5 w-3.5 animate-pulse" />
-                  Live SSE
+                  <LivePulseSquare
+                    colorClass="bg-[#15803D]"
+                    active
+                    className="h-1.5 w-1.5"
+                  />
+                  <Broadcast size={12} weight="bold" aria-hidden="true" />
+                  <span className="hidden sm:inline">Live</span>
                 </>
               ) : (
                 <>
-                  <WifiOff className="h-3.5 w-3.5" />
-                  {sseStatus === "connecting" ? "Connecting..." : "Polling (2s)"}
+                  <WifiSlash size={12} weight="bold" aria-hidden="true" />
+                  <span className="hidden sm:inline">
+                    {sseStatus === "connecting" ? "Connecting" : "Auto-refresh"}
+                  </span>
                 </>
               )}
             </span>
 
-            <button
-              type="button"
+            <TactileButton
+              variant="primary"
+              size="sm"
+              loading={isRefreshing}
+              loadingLabel="Syncing"
               onClick={() => void loadDashboard(true)}
-              disabled={isRefreshing}
-              className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-sky-700 px-4 py-2 text-xs font-bold text-white hover:bg-sky-800 disabled:opacity-60 transition"
             >
-              <RefreshCw
-                className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-              />
-              Refresh
-            </button>
-          </div>
-        </div>
-      </header>
+              <ArrowsClockwise size={13} weight="bold" aria-hidden="true" />
+              <span className="hidden sm:inline">Refresh</span>
+            </TactileButton>
+          </>
+        }
+      />
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-8 space-y-6">
-        {error && (
-          <div
-            role="alert"
-            className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800 flex items-center justify-between"
+      <PageTransition>
+        <main className="mx-auto max-w-[1400px] space-y-5 px-4 py-5 sm:px-6">
+          {/* Error Banner */}
+          <AnimatePresence>
+            {error && (
+              <motion.div
+                key="dash-error"
+                role="alert"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                className="flex items-center justify-between border border-[#B91C1C]/40 border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2] px-4 py-2.5 text-[12.5px] font-medium text-[#B91C1C]"
+              >
+                <span className="flex items-center gap-2">
+                  <Warning size={15} weight="fill" aria-hidden="true" />
+                  {error}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="ml-3 p-1 hover:bg-[#FEE2E2]"
+                  aria-label="Dismiss error"
+                >
+                  <X size={14} />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Flush 3-Column KPI Metric Strip */}
+          <GsapStaggerGroup
+            className="grid grid-cols-1 border border-[#D2DDD6] bg-white sm:grid-cols-3"
           >
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={() => setError(null)}
-              className="ml-3 rounded-lg p-1 text-red-900 hover:bg-red-100"
-              aria-label="Dismiss error"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Top Live Strip */}
-        <section
-          aria-label="Live clinic status"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-3"
-        >
-          <div className="rounded-2xl border border-sky-200 bg-white p-4 shadow-sm flex items-start justify-between">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wide text-sky-700">
-                Active Call Status
-              </p>
-              <p className="mt-1 text-2xl font-extrabold text-slate-900">
-                {activeCalls.length > 0
-                  ? `${activeCalls.length} Live`
-                  : "Standby"}
-              </p>
-              <p className="mt-1 text-xs text-slate-600 truncate max-w-[230px]">
-                {activeCalls.length > 0
-                  ? `${activeCalls[0].callerName || "Caller"} • ${activeCalls[0].stage || activeCalls[0].status}`
-                  : "No active calls right now"}
-              </p>
-            </div>
+            {/* Col 1: Active Calls */}
             <div
-              className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-                activeCalls.length > 0
-                  ? "bg-sky-600 text-white animate-pulse"
-                  : "bg-sky-50 text-sky-700"
-              }`}
+              data-stagger-item
+              className="flex items-start justify-between border-b border-[#D2DDD6] p-4 sm:border-b-0 sm:border-r"
             >
-              <PhoneCall className="h-5 w-5" />
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm flex items-start justify-between">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">
-                Today&apos;s Bookings (IST)
-              </p>
-              <p className="mt-1 text-2xl font-extrabold text-slate-900">
-                {todaysBookingsCount}
-              </p>
-              <p className="mt-1 text-xs text-slate-600">
-                {bookings.length} total recorded • {doctors.length} doctors
-              </p>
-            </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
-              <CalendarCheck className="h-5 w-5" />
-            </div>
-          </div>
-
-          <div
-            className={`rounded-2xl border-2 p-4 shadow-sm flex items-start justify-between ${
-              unacknowledgedAlerts.length > 0
-                ? "border-red-400 bg-red-50"
-                : "border-emerald-200 bg-white"
-            }`}
-          >
-            <div>
-              <p
-                className={`text-xs font-bold uppercase tracking-wide ${
-                  unacknowledgedAlerts.length > 0
-                    ? "text-red-700"
-                    : "text-emerald-700"
+              <div>
+                <p className="clinic-section-kicker text-[#15803D]">
+                  Active Call Status
+                </p>
+                <p className="clinic-mono mt-1.5 flex items-center gap-2 text-[22px] font-semibold leading-none text-[#0F172A]">
+                  {activeCalls.length > 0 ? (
+                    <>
+                      <LivePulseSquare colorClass="bg-[#15803D]" active />
+                      <AnimatedNumber value={activeCalls.length} pad={2} />
+                      <span className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#15803D]">
+                        Live
+                      </span>
+                    </>
+                  ) : (
+                    <span>STANDBY</span>
+                  )}
+                </p>
+                <p className="mt-1.5 max-w-[240px] truncate text-[11.5px] text-[#64748B]">
+                  {activeCalls.length > 0
+                    ? `${activeCalls[0].callerName || "Caller"} · ${
+                        activeCalls[0].stage || activeCalls[0].status
+                      }`
+                    : "No active calls right now"}
+                </p>
+              </div>
+              <div
+                className={`grid h-9 w-9 shrink-0 place-items-center border ${
+                  activeCalls.length > 0
+                    ? "border-[#15803D] bg-[#15803D] text-white"
+                    : "border-[#D2DDD6] bg-[#F4F7F5] text-[#15803D]"
                 }`}
               >
-                Unacknowledged Alerts
-              </p>
-              <p
-                className={`mt-1 text-2xl font-extrabold ${
-                  unacknowledgedAlerts.length > 0
-                    ? "text-red-700"
-                    : "text-slate-900"
-                }`}
-              >
-                {unacknowledgedAlerts.length}
-              </p>
-              <p className="mt-1 text-xs text-slate-600">
-                {acknowledgedAlerts.length} acknowledged today
-              </p>
+                <PhoneCall size={17} weight="regular" aria-hidden="true" />
+              </div>
             </div>
+
+            {/* Col 2: Today's Bookings */}
             <div
-              className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+              data-stagger-item
+              className="flex items-start justify-between border-b border-[#D2DDD6] p-4 sm:border-b-0 sm:border-r"
+            >
+              <div>
+                <p className="clinic-section-kicker text-[#15803D]">
+                  Today&apos;s Bookings (IST)
+                </p>
+                <p className="clinic-mono mt-1.5 text-[22px] font-semibold leading-none text-[#0F172A]">
+                  <AnimatedNumber value={todaysBookingsCount} pad={2} />
+                </p>
+                <p className="mt-1.5 text-[11.5px] text-[#64748B]">
+                  {bookings.length} total recorded · {doctors.length} doctors
+                </p>
+              </div>
+              <div className="grid h-9 w-9 shrink-0 place-items-center border border-[#15803D]/30 bg-[#F0FDF4] text-[#15803D]">
+                <CalendarCheck size={17} weight="regular" aria-hidden="true" />
+              </div>
+            </div>
+
+            {/* Col 3: Unacknowledged Alerts */}
+            <div
+              data-stagger-item
+              className={`flex items-start justify-between p-4 ${
                 unacknowledgedAlerts.length > 0
-                  ? "bg-red-600 text-white"
-                  : "bg-emerald-50 text-emerald-700"
+                  ? "border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2]/70"
+                  : ""
               }`}
             >
-              <ShieldAlert className="h-5 w-5" />
+              <div>
+                <p
+                  className={`clinic-section-kicker ${
+                    unacknowledgedAlerts.length > 0
+                      ? "text-[#B91C1C]"
+                      : "text-[#15803D]"
+                  }`}
+                >
+                  Unacknowledged Alerts
+                </p>
+                <p
+                  className={`clinic-mono mt-1.5 text-[22px] font-semibold leading-none ${
+                    unacknowledgedAlerts.length > 0
+                      ? "text-[#B91C1C]"
+                      : "text-[#0F172A]"
+                  }`}
+                >
+                  <AnimatedNumber value={unacknowledgedAlerts.length} pad={2} />
+                </p>
+                <p className="mt-1.5 text-[11.5px] text-[#64748B]">
+                  {acknowledgedAlerts.length} acknowledged today
+                  {lastUpdated ? ` · Sync ${lastUpdated}` : ""}
+                </p>
+              </div>
+              <div
+                className={`grid h-9 w-9 shrink-0 place-items-center border ${
+                  unacknowledgedAlerts.length > 0
+                    ? "border-[#B91C1C] bg-[#B91C1C] text-white"
+                    : "border-[#15803D]/30 bg-[#F0FDF4] text-[#15803D]"
+                }`}
+              >
+                {unacknowledgedAlerts.length > 0 ? (
+                  <ShieldWarning size={17} weight="fill" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck size={17} weight="regular" aria-hidden="true" />
+                )}
+              </div>
             </div>
-          </div>
-        </section>
+          </GsapStaggerGroup>
 
-        {/* Red Unacknowledged Emergency Cards */}
-        {unacknowledgedAlerts.length > 0 && (
-          <section
-            aria-label="Unacknowledged emergency alerts"
-            className="space-y-3"
-          >
+          {/* Priority Emergency Escalation Cards */}
+          <AnimatePresence>
             {unacknowledgedAlerts.map((esc) => {
               const langBadge = getLanguageBadge(esc.language);
               const isAcking = acknowledgingId === esc.callId;
               return (
-                <div
+                <motion.div
                   key={esc.callId}
                   role="alert"
-                  className="rounded-2xl border-2 border-red-500 bg-red-50 p-4 shadow-sm"
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.24, ease: SWISS_EASE }}
+                  className="border border-[#B91C1C]/45 border-l-[4px] border-l-[#B91C1C] bg-[#FEF2F2] px-4 py-3"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <AlertTriangle className="h-5 w-5 text-red-600 shrink-0" />
-                        <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold uppercase text-white">
-                          Emergency • Unacknowledged
+                        <ShieldWarning
+                          size={15}
+                          weight="fill"
+                          className="text-[#B91C1C]"
+                          aria-hidden="true"
+                        />
+                        <span className="clinic-badge border-[#B91C1C] bg-[#B91C1C] py-[1px] text-white">
+                          Emergency · Unacknowledged
                         </span>
                         <span
-                          className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${langBadge.className}`}
+                          className={`clinic-badge py-[1px] ${langBadge.className}`}
                         >
                           {langBadge.label}
                         </span>
-                        <span className="text-xs font-semibold text-red-800">
+                        <span className="clinic-mono text-[11px] font-medium text-[#7F1D1D]">
                           {formatISTDateTime(esc.updatedAt || esc.createdAt)}
                         </span>
                       </div>
-                      <p className="text-base font-extrabold text-red-950">
+                      <p className="text-[13.5px] font-semibold text-[#7F1D1D]">
                         {esc.callerName || "Caller"}
                         {esc.callerAge ? ` (${esc.callerAge} yrs)` : ""}
-                      </p>
-                      <p className="text-sm text-red-900">
-                        <span className="font-bold">Reason:</span>{" "}
-                        {esc.escalationReason || esc.symptoms || "Red-flag triggered"}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-4 text-xs text-red-800">
-                        <span className="inline-flex items-center gap-1">
-                          <Phone className="h-3.5 w-3.5" />
-                          Phone: {maskPhone(esc.phone)}
+                        <span className="mx-2 text-[#DC2626]/40">|</span>
+                        <span className="font-normal">
+                          {esc.escalationReason ||
+                            esc.symptoms ||
+                            "Red-flag triggered"}
                         </span>
-                        <span>Call ID: {esc.callId}</span>
+                      </p>
+                      <div className="clinic-mono flex flex-wrap items-center gap-4 text-[11px] text-[#991B1B]">
+                        <span className="inline-flex items-center gap-1">
+                          <Phone size={11} weight="fill" aria-hidden="true" />
+                          {maskPhone(esc.phone)}
+                        </span>
+                        <span>ID: {esc.callId}</span>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
+                      <TactileButton
+                        variant="danger-outline"
+                        size="sm"
                         onClick={() => setSelectedBriefId(esc.callId)}
-                        className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-red-300 bg-white px-3.5 py-2 text-xs font-bold text-red-900 hover:bg-red-100 transition"
                       >
-                        <FileText className="h-4 w-4" />
-                        Pre-visit brief
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isAcking}
+                        <FileText size={13} aria-hidden="true" />
+                        Pre-visit Brief
+                      </TactileButton>
+                      <TactileButton
+                        variant="danger"
+                        size="sm"
+                        loading={isAcking}
+                        loadingLabel="Saving"
                         onClick={() => void handleAcknowledge(esc.callId)}
-                        className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60 transition"
                       >
-                        {isAcking ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="h-4 w-4" />
-                        )}
+                        <CheckCircle size={13} weight="bold" aria-hidden="true" />
                         Acknowledge
-                      </button>
+                      </TactileButton>
                     </div>
                   </div>
-                </div>
+                </motion.div>
               );
             })}
-          </section>
-        )}
+          </AnimatePresence>
 
-        {/* Dropped-call Callback Alerts (if any) */}
-        {callbackAlerts.length > 0 && (
-          <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm space-y-2.5">
-            <div className="flex items-center gap-2">
-              <PhoneOff className="h-5 w-5 text-amber-800" />
-              <h2 className="text-sm font-extrabold text-amber-950">
-                Callback Needed ({callbackAlerts.length})
-              </h2>
-            </div>
-            {callbackAlerts.map((cb) => (
-              <div
-                key={cb.callId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-3"
+          {/* Dropped-call Callback Alerts */}
+          <AnimatePresence>
+            {callbackAlerts.length > 0 && (
+              <motion.section
+                key="callback-section"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, height: 0 }}
+                className="border border-[#D97706]/45 border-l-[3px] border-l-[#D97706] bg-[#FFFBEB] p-4"
               >
-                <div className="text-xs text-slate-800">
-                  <p className="font-bold text-slate-900">
-                    {cb.callerName || "Caller"} • {maskPhone(cb.phone)}
-                  </p>
-                  <p className="text-slate-600">
-                    {cb.disconnectReason || cb.symptoms || "Call disconnected"} •{" "}
-                    {formatISTDateTime(cb.updatedAt || cb.createdAt)}
-                  </p>
+                <div className="mb-2.5 flex items-center gap-2">
+                  <PhoneDisconnect
+                    size={15}
+                    weight="bold"
+                    className="text-[#92400E]"
+                    aria-hidden="true"
+                  />
+                  <h2 className="clinic-section-kicker text-[#92400E]">
+                    Callback Needed ({callbackAlerts.length})
+                  </h2>
                 </div>
-                <button
-                  type="button"
-                  disabled={resolvingCallId === cb.callId}
-                  onClick={() => void handleResolveCallback(cb.callId)}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-60 transition"
-                >
-                  {resolvingCallId === cb.callId && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  )}
-                  Mark Resolved
-                </button>
-              </div>
-            ))}
-          </section>
-        )}
+                <div className="divide-y divide-[#D97706]/25 border border-[#D97706]/30 bg-white">
+                  {callbackAlerts.map((cb) => (
+                    <div
+                      key={cb.callId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="text-[12px]">
+                        <p className="font-semibold text-[#0F172A]">
+                          {cb.callerName || "Caller"}{" "}
+                          <span className="clinic-mono ml-1 text-[11px] font-normal text-[#475569]">
+                            {maskPhone(cb.phone)}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-[#64748B]">
+                          {cb.disconnectReason ||
+                            cb.symptoms ||
+                            "Call disconnected"}{" "}
+                          ·{" "}
+                          <span className="clinic-mono">
+                            {formatISTDateTime(cb.updatedAt || cb.createdAt)}
+                          </span>
+                        </p>
+                      </div>
+                      <TactileButton
+                        variant="ghost"
+                        size="xs"
+                        loading={resolvingCallId === cb.callId}
+                        onClick={() => void handleResolveCallback(cb.callId)}
+                        className="border-[#D97706]/50 text-[#92400E] hover:bg-[#FFFBEB]"
+                      >
+                        Mark Resolved
+                      </TactileButton>
+                    </div>
+                  ))}
+                </div>
+              </motion.section>
+            )}
+          </AnimatePresence>
 
-        {isLoading ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-slate-500">
-            <Loader2 className="mx-auto h-8 w-8 animate-spin text-sky-700" />
-            <p className="mt-2 text-sm font-medium">Loading clinic dashboard...</p>
-          </div>
-        ) : (
-          <>
-            {/* Doctor Filter Chips */}
-            <section className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wide text-slate-500 mr-1">
-                Filter by Doctor:
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedDoctorId("ALL")}
-                className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
-                  selectedDoctorId === "ALL"
-                    ? "bg-sky-700 text-white"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                }`}
+          {isLoading ? (
+            <ClinicalLoader label="Syncing live clinic queue & call logs..." />
+          ) : (
+            <>
+              {/* Filter & Outcome Sort Bar */}
+              <section
+                aria-label="Filter and sort calls"
+                className="border border-[#D2DDD6] bg-white"
               >
-                All Doctors ({doctors.length})
-              </button>
-              {doctors.map((doc) => (
-                <button
-                  key={doc.doctorId}
-                  type="button"
-                  onClick={() => setSelectedDoctorId(doc.doctorId)}
-                  className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
-                    selectedDoctorId === doc.doctorId
-                      ? "bg-sky-700 text-white"
-                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {doc.name} ({doc.specialty})
-                </button>
-              ))}
-            </section>
-
-            {/* Single Call Table */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
-                    <PhoneCall className="h-5 w-5" />
+                {/* Row 1: Doctor Filter + Sort Order */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D2DDD6] px-4 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="clinic-section-kicker">Doctor</span>
+                    <MotionTabs
+                      layoutId="doctor-filter-tabs"
+                      variant="block"
+                      size="sm"
+                      ariaLabel="Filter records by doctor"
+                      value={selectedDoctorId}
+                      onChange={setSelectedDoctorId}
+                      options={doctorTabOptions}
+                    />
                   </div>
-                  <div>
-                    <h2 className="text-base font-extrabold text-slate-900">
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="clinic-section-kicker inline-flex items-center gap-1">
+                      <SortAscending size={13} aria-hidden="true" />
+                      Sort
+                    </span>
+                    <MotionTabs<SortOrder>
+                      layoutId="call-sort-tabs"
+                      variant="dark"
+                      size="sm"
+                      ariaLabel="Sort call log order"
+                      value={sortBy}
+                      onChange={setSortBy}
+                      options={[
+                        { value: "NEWEST", label: "Newest" },
+                        { value: "OLDEST", label: "Oldest" },
+                        { value: "PRIORITY", label: "Emergency First" },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                {/* Row 2: Outcome Filter + Live Count */}
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-[#F8FBF9] px-4 py-2">
+                  <div className="flex flex-wrap items-center gap-2.5 overflow-x-auto">
+                    <span className="clinic-section-kicker">Outcome</span>
+                    <MotionTabs<OutcomeFilter>
+                      layoutId="outcome-filter-tabs"
+                      variant="dark"
+                      size="sm"
+                      ariaLabel="Filter records by outcome"
+                      value={selectedOutcome}
+                      onChange={setSelectedOutcome}
+                      options={outcomeTabOptions}
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <span className="clinic-mono text-[11px] text-[#64748B]">
+                      SHOWING {filteredRows.length} OF {callTableRows.length}
+                    </span>
+                    {hasActiveFilters && (
+                      <TactileButton
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setSelectedDoctorId("ALL");
+                          setSelectedOutcome("ALL");
+                          setSortBy("NEWEST");
+                        }}
+                      >
+                        Reset
+                      </TactileButton>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Call Log & Bookings Data Table */}
+              <section className="clinic-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D2DDD6] bg-[#F8FBF9] px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <PhoneCall
+                      size={14}
+                      weight="regular"
+                      className="text-[#15803D]"
+                      aria-hidden="true"
+                    />
+                    <h2 className="clinic-section-kicker">
                       Call Log &amp; Bookings
                     </h2>
-                    <p className="text-xs text-slate-500">
-                      IST timestamps • Phone numbers masked for privacy
-                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="clinic-mono hidden text-[10.5px] text-[#64748B] sm:inline">
+                      IST TIME · PRIVACY PROTECTED
+                    </span>
+                    {unacknowledgedAlerts.length === 0 && (
+                      <span className="clinic-badge border-[#15803D]/35 bg-[#F0FDF4] py-[1px] text-[#15803D]">
+                        <CheckCircle size={12} weight="fill" aria-hidden="true" />
+                        All clear
+                      </span>
+                    )}
                   </div>
                 </div>
-                {unacknowledgedAlerts.length === 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    All emergency alerts acknowledged
-                  </span>
-                )}
-              </div>
 
-              {filteredRows.length === 0 ? (
-                <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
-                  No calls or bookings recorded yet for this selection.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-xs font-bold uppercase tracking-wider text-slate-500">
-                        <th className="py-3 pr-4">IST Time</th>
-                        <th className="py-3 pr-4">Lang</th>
-                        <th className="py-3 pr-4">Patient</th>
-                        <th className="py-3 pr-4">Masked Phone</th>
-                        <th className="py-3 pr-4">Doctor / Dept</th>
-                        <th className="py-3 pr-4">Outcome</th>
-                        <th className="py-3 pr-4">Summary</th>
-                        <th className="py-3 text-right">Brief</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredRows.map((row) => {
-                        const langBadge = getLanguageBadge(row.language);
+                {filteredRows.length === 0 ? (
+                  <div className="space-y-2.5 px-4 py-10 text-center">
+                    <p className="text-[12.5px] text-[#64748B]">
+                      No calls or bookings match this filter selection.
+                    </p>
+                    {hasActiveFilters && (
+                      <TactileButton
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setSelectedDoctorId("ALL");
+                          setSelectedOutcome("ALL");
+                          setSortBy("NEWEST");
+                        }}
+                      >
+                        Clear filters
+                      </TactileButton>
+                    )}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[12.5px]">
+                      <thead>
+                        <tr className="border-b border-[#D2DDD6] bg-[#F4F7F5] text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#475569]">
+                          <th className="px-4 py-2.5 whitespace-nowrap">
+                            IST Time
+                          </th>
+                          <th className="px-3 py-2.5 whitespace-nowrap">Lang</th>
+                          <th className="px-3 py-2.5 whitespace-nowrap">
+                            Patient
+                          </th>
+                          <th className="px-3 py-2.5 whitespace-nowrap">
+                            Phone
+                          </th>
+                          <th className="px-3 py-2.5 whitespace-nowrap">
+                            Doctor / Dept
+                          </th>
+                          <th className="px-3 py-2.5 whitespace-nowrap">
+                            Outcome
+                          </th>
+                          <th className="px-3 py-2.5">Summary</th>
+                          <th className="px-4 py-2.5 text-right whitespace-nowrap">
+                            Action
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#D2DDD6]">
+                        {filteredRows.map((row) => {
+                          const langBadge = getLanguageBadge(row.language);
+                          const urgentRow =
+                            row.redFlagTriggered && !row.acknowledged;
+                          return (
+                            <tr
+                              key={row.id}
+                              className={`transition-colors ${
+                                urgentRow
+                                  ? "border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2]/60 hover:bg-[#FEF2F2]"
+                                  : "hover:bg-[#F4F7F5]"
+                              }`}
+                            >
+                              <td className="clinic-mono px-4 py-2.5 text-[11.5px] text-[#0F172A] whitespace-nowrap">
+                                {formatISTDateTime(row.timestamp)}
+                              </td>
+                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                <span
+                                  className={`clinic-badge py-[1px] text-[10px] ${langBadge.className}`}
+                                >
+                                  {langBadge.label}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 font-semibold text-[#0F172A] whitespace-nowrap">
+                                {row.patientName}
+                                {row.age ? (
+                                  <span className="clinic-mono ml-1 text-[11px] font-normal text-[#64748B]">
+                                    {row.age}y
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td className="clinic-mono px-3 py-2.5 text-[11.5px] text-[#475569] whitespace-nowrap">
+                                {maskPhone(row.phone)}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <p className="font-medium text-[#0F172A]">
+                                  {row.doctorName}
+                                </p>
+                                <p className="text-[11px] text-[#64748B]">
+                                  {row.department}
+                                </p>
+                              </td>
+                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                <span
+                                  className={`clinic-badge py-[1px] text-[10px] ${getOutcomeBadgeClass(
+                                    row.outcome
+                                  )}`}
+                                >
+                                  {row.outcome.replace(/_/g, " ")}
+                                </span>
+                              </td>
+                              <td className="max-w-[260px] truncate px-3 py-2.5 text-[12px] text-[#475569]">
+                                {row.summary}
+                              </td>
+                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                <TactileButton
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => setSelectedBriefId(row.id)}
+                                  className="border-[#15803D]/40 text-[#15803D] hover:bg-[#ECFDF5] hover:border-[#15803D]"
+                                >
+                                  <FileText size={12} aria-hidden="true" />
+                                  Brief
+                                </TactileButton>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              {/* Bottom 2-Column Split Grid: Slots + Advisories */}
+              <div className="grid border border-[#D2DDD6] bg-white lg:grid-cols-[minmax(0,1.55fr)_minmax(290px,0.8fr)]">
+                {/* Left: Today's Doctor Slots */}
+                <section className="border-b border-[#D2DDD6] p-4 lg:border-b-0 lg:border-r">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Stethoscope
+                        size={14}
+                        weight="regular"
+                        className="text-[#15803D]"
+                        aria-hidden="true"
+                      />
+                      <h2 className="clinic-section-kicker">
+                        Today&apos;s Doctor Slots
+                      </h2>
+                    </div>
+                    <span className="clinic-mono text-[10.5px] text-[#64748B]">
+                      {filteredSlots.filter((s) => s.status === "AVAILABLE").length}{" "}
+                      OPEN / {filteredSlots.length} TOTAL
+                    </span>
+                  </div>
+
+                  {filteredSlots.length === 0 ? (
+                    <p className="border border-[#D2DDD6] bg-[#F4F7F5] px-4 py-8 text-center text-[12px] text-[#64748B]">
+                      No clinic slots scheduled for today (Sundays closed).
+                    </p>
+                  ) : (
+                    <div className="grid border-l border-t border-[#D2DDD6] sm:grid-cols-2 lg:grid-cols-3">
+                      {filteredSlots.map((slot) => {
+                        const isAvailable = slot.status === "AVAILABLE";
                         return (
-                          <tr
-                            key={row.id}
-                            className={
-                              row.redFlagTriggered && !row.acknowledged
-                                ? "bg-red-50/70 hover:bg-red-50"
-                                : "hover:bg-slate-50"
-                            }
+                          <div
+                            key={slot.slotId}
+                            className={`flex items-center justify-between gap-2 border-b border-r border-[#D2DDD6] px-3 py-2.5 transition-colors ${
+                              isAvailable
+                                ? "bg-white hover:bg-[#F0FDF4]/50"
+                                : "bg-[#F4F7F5]"
+                            }`}
                           >
-                            <td className="py-3 pr-4 font-semibold text-slate-900 whitespace-nowrap">
-                              {formatISTDateTime(row.timestamp)}
-                            </td>
-                            <td className="py-3 pr-4 whitespace-nowrap">
-                              <span
-                                className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-bold ${langBadge.className}`}
-                              >
-                                {langBadge.label}
-                              </span>
-                            </td>
-                            <td className="py-3 pr-4 font-bold text-slate-900 whitespace-nowrap">
-                              {row.patientName}
-                              {row.age ? `, ${row.age}` : ""}
-                            </td>
-                            <td className="py-3 pr-4 font-mono text-xs text-slate-600 whitespace-nowrap">
-                              {maskPhone(row.phone)}
-                            </td>
-                            <td className="py-3 pr-4">
-                              <p className="font-semibold text-slate-900">
-                                {row.doctorName}
+                            <div className="min-w-0">
+                              <p className="clinic-mono flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A]">
+                                <Clock
+                                  size={12}
+                                  className="text-[#64748B]"
+                                  aria-hidden="true"
+                                />
+                                {slot.displayTime}
                               </p>
-                              <p className="text-xs text-slate-500">
-                                {row.department}
+                              <p className="mt-0.5 truncate text-[11px] text-[#475569]">
+                                {slot.doctorName}
                               </p>
-                            </td>
-                            <td className="py-3 pr-4 whitespace-nowrap">
-                              <span
-                                className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold ${getOutcomeBadgeClass(
-                                  row.outcome
-                                )}`}
-                              >
-                                {row.outcome.replace(/_/g, " ")}
-                              </span>
-                            </td>
-                            <td className="py-3 pr-4 text-xs text-slate-700 max-w-xs truncate">
-                              {row.summary}
-                            </td>
-                            <td className="py-3 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedBriefId(row.id)}
-                                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 transition"
-                              >
-                                <FileText className="h-3.5 w-3.5" />
-                                Pre-visit brief
-                              </button>
-                            </td>
-                          </tr>
+                            </div>
+                            <span
+                              className={`clinic-badge py-[1px] text-[10px] ${
+                                isAvailable
+                                  ? "border-[#15803D]/35 bg-[#F0FDF4] text-[#15803D]"
+                                  : "border-[#D2DDD6] bg-[#E2E8F0]/60 text-[#475569]"
+                              }`}
+                            >
+                              {slot.status}
+                            </span>
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
+                    </div>
+                  )}
+                </section>
 
-            {/* Today's Doctor Slots */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center gap-2.5 mb-4">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
-                  <Stethoscope className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    Today&apos;s Doctor Slots
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Live slot availability across clinic doctors
-                  </p>
-                </div>
-              </div>
+                {/* Right: Winter Care Advisories */}
+                <section className="p-4">
+                  <div className="mb-3 flex items-center gap-1.5">
+                    <Snowflake
+                      size={14}
+                      weight="regular"
+                      className="text-[#15803D]"
+                      aria-hidden="true"
+                    />
+                    <h2 className="clinic-section-kicker">
+                      Winter Care Advisories
+                    </h2>
+                  </div>
 
-              {filteredSlots.length === 0 ? (
-                <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
-                  No OPD slots scheduled for today (Sundays closed).
-                </p>
-              ) : (
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredSlots.map((slot) => {
-                    const isAvailable = slot.status === "AVAILABLE";
-                    return (
-                      <div
-                        key={slot.slotId}
-                        className={`flex items-center justify-between rounded-xl border p-3 ${
-                          isAvailable
-                            ? "border-emerald-200 bg-emerald-50/50"
-                            : "border-slate-200 bg-slate-50"
-                        }`}
-                      >
-                        <div>
-                          <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                            <Clock className="h-3.5 w-3.5 text-slate-500" />
-                            {slot.displayTime}
-                          </p>
-                          <p className="text-xs text-slate-600 mt-0.5">
-                            {slot.doctorName} • {slot.specialty}
+                  {advisories.length === 0 ? (
+                    <p className="border border-[#D2DDD6] bg-[#F4F7F5] px-3 py-6 text-center text-[12px] text-[#64748B]">
+                      No active advisories.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#D2DDD6] border border-[#D2DDD6]">
+                      {advisories.map((adv) => (
+                        <div
+                          key={adv.advisoryId}
+                          className={`px-3 py-2.5 ${getAdvisoryStyle(
+                            adv.severity
+                          )}`}
+                        >
+                          <span className="clinic-mono text-[9.5px] font-semibold uppercase tracking-[0.06em] opacity-75">
+                            {adv.category}
+                          </span>
+                          <h3 className="mt-0.5 text-[12px] font-semibold">
+                            {adv.title}
+                          </h3>
+                          <p className="mt-0.5 text-[11.5px] leading-[1.45] opacity-85">
+                            {adv.message}
                           </p>
                         </div>
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                            isAvailable
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-slate-200 text-slate-700"
-                          }`}
-                        >
-                          {slot.status}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Winter Care Advisories */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center gap-2.5 mb-4">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
-                  <Snowflake className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    Winter Care Advisories
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Warm clothing, fog safety, medicine stock &amp; emergency alerts
-                  </p>
-                </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                {advisories.map((adv) => (
-                  <div
-                    key={adv.advisoryId}
-                    className={`rounded-xl border p-4 ${getAdvisoryStyle(
-                      adv.severity
-                    )}`}
-                  >
-                    <span className="inline-block rounded-full bg-white/80 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide">
-                      {adv.category}
-                    </span>
-                    <h3 className="mt-2 font-extrabold text-sm">{adv.title}</h3>
-                    <p className="mt-1 text-xs leading-relaxed opacity-90">
-                      {adv.message}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </>
-        )}
-      </main>
+            </>
+          )}
+        </main>
+      </PageTransition>
 
       {/* Pre-visit Brief Modal */}
-      {selectedBrief && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
-          onClick={() => setSelectedBriefId(null)}
-        >
+      <AnimatePresence>
+        {selectedBrief && (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="pre-visit-brief-title"
-            className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            onClick={() => setSelectedBriefId(null)}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
-              <div>
-                <h2
-                  id="pre-visit-brief-title"
-                  className="text-base font-extrabold text-slate-900"
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="fixed inset-0 bg-[#0F172A]/45"
+              aria-hidden="true"
+            />
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="pre-visit-brief-title"
+              initial={{ opacity: 0, y: 12, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.99 }}
+              transition={{ duration: 0.2, ease: SWISS_EASE }}
+              className="relative z-10 w-full max-w-lg border border-[#0F172A] bg-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-[#D2DDD6] bg-[#F4F7F5] px-4 py-3">
+                <div>
+                  <h2
+                    id="pre-visit-brief-title"
+                    className="text-[13.5px] font-semibold uppercase tracking-[0.04em] text-[#0F172A]"
+                  >
+                    Pre-visit Brief
+                  </h2>
+                  <p className="clinic-mono text-[11px] text-[#64748B]">
+                    {formatISTDateTime(selectedBrief.timestamp)}
+                    {selectedBrief.bookingId
+                      ? ` · REF ${selectedBrief.bookingId}`
+                      : selectedBrief.callId
+                      ? ` · CALL ${selectedBrief.callId}`
+                      : ""}
+                  </p>
+                </div>
+                <TactileButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setSelectedBriefId(null)}
+                  aria-label="Close pre-visit brief"
+                  className="w-7 px-0"
                 >
-                  Pre-visit Brief
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {formatISTDateTime(selectedBrief.timestamp)}
-                  {selectedBrief.bookingId
-                    ? ` • Ref ${selectedBrief.bookingId}`
-                    : selectedBrief.callId
-                    ? ` • Call ${selectedBrief.callId}`
-                    : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedBriefId(null)}
-                className="rounded-xl p-2 text-slate-600 hover:bg-slate-200/70 transition"
-                aria-label="Close pre-visit brief"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4 text-sm">
-              {/* Red-flag Status */}
-              <div
-                className={`rounded-xl border px-3.5 py-2.5 flex items-center gap-2 font-bold text-xs ${
-                  selectedBrief.redFlagTriggered
-                    ? "border-red-300 bg-red-50 text-red-900"
-                    : "border-emerald-200 bg-emerald-50 text-emerald-900"
-                }`}
-              >
-                {selectedBrief.redFlagTriggered ? (
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
-                )}
-                <span>
-                  Red-flag check:{" "}
-                  {selectedBrief.redFlagTriggered
-                    ? `Triggered${
-                        selectedBrief.redFlagReason
-                          ? ` — ${selectedBrief.redFlagReason}`
-                          : ""
-                      }`
-                    : "Clear"}
-                </span>
+                  <X size={14} />
+                </TactileButton>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <p className="font-bold uppercase tracking-wide text-slate-500">
-                    Patient Name
-                  </p>
-                  <p className="mt-1 text-sm font-bold text-slate-900">
-                    {selectedBrief.patientName}
-                    {selectedBrief.age ? `, ${selectedBrief.age}` : ""}
-                  </p>
-                  <p className="mt-0.5 font-mono text-slate-600">
-                    {maskPhone(selectedBrief.phone)}
-                  </p>
+              <div className="space-y-4 p-4 text-[12.5px]">
+                {/* Red-flag Status */}
+                <div
+                  className={`flex items-center gap-2 border px-3 py-2 text-[11.5px] font-semibold ${
+                    selectedBrief.redFlagTriggered
+                      ? "border-[#B91C1C]/45 border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2] text-[#B91C1C]"
+                      : "border-[#15803D]/35 border-l-[3px] border-l-[#15803D] bg-[#F0FDF4] text-[#15803D]"
+                  }`}
+                >
+                  {selectedBrief.redFlagTriggered ? (
+                    <ShieldWarning size={15} weight="fill" aria-hidden="true" />
+                  ) : (
+                    <ShieldCheck size={15} weight="fill" aria-hidden="true" />
+                  )}
+                  <span>
+                    Safety status:{" "}
+                    {selectedBrief.redFlagTriggered
+                      ? `Emergency Alert${
+                          selectedBrief.redFlagReason
+                            ? ` — ${selectedBrief.redFlagReason}`
+                            : ""
+                        }`
+                      : "Clear"}
+                  </span>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <p className="font-bold uppercase tracking-wide text-slate-500">
-                    Language
-                  </p>
-                  <p className="mt-1 text-sm font-bold text-slate-900">
-                    {getLanguageBadge(selectedBrief.language).label}
-                  </p>
+                {/* 2x2 Hairline Metadata Grid */}
+                <div className="grid grid-cols-2 border-l border-t border-[#D2DDD6] text-[12px]">
+                  <div className="border-b border-r border-[#D2DDD6] p-3">
+                    <p className="clinic-section-kicker text-[10px]">Patient</p>
+                    <p className="mt-1 font-semibold text-[#0F172A]">
+                      {selectedBrief.patientName}
+                      {selectedBrief.age ? `, ${selectedBrief.age}` : ""}
+                    </p>
+                    <p className="clinic-mono mt-0.5 text-[11px] text-[#64748B]">
+                      {maskPhone(selectedBrief.phone)}
+                    </p>
+                  </div>
+
+                  <div className="border-b border-r border-[#D2DDD6] p-3">
+                    <p className="clinic-section-kicker text-[10px]">Language</p>
+                    <p className="mt-1 font-semibold text-[#0F172A]">
+                      {getLanguageBadge(selectedBrief.language).label}
+                    </p>
+                  </div>
+
+                  <div className="border-b border-r border-[#D2DDD6] p-3">
+                    <p className="clinic-section-kicker text-[10px]">
+                      Routed Dept
+                    </p>
+                    <p className="mt-1 font-semibold text-[#0F172A]">
+                      {selectedBrief.department}
+                    </p>
+                    {selectedBrief.doctorName !== "—" && (
+                      <p className="text-[11px] text-[#475569]">
+                        {selectedBrief.doctorName}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="border-b border-r border-[#D2DDD6] p-3">
+                    <p className="clinic-section-kicker text-[10px]">
+                      Booked Slot
+                    </p>
+                    <p className="clinic-mono mt-1 font-semibold text-[#0F172A]">
+                      {selectedBrief.bookedSlot}
+                    </p>
+                  </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <p className="font-bold uppercase tracking-wide text-slate-500">
-                    Routed Department
-                  </p>
-                  <p className="mt-1 font-bold text-slate-900">
-                    {selectedBrief.department}
-                  </p>
-                  {selectedBrief.doctorName !== "—" && (
-                    <p className="text-slate-600">{selectedBrief.doctorName}</p>
+                {/* Symptoms & Doctor Brief */}
+                <div className="divide-y divide-[#D2DDD6] border border-[#D2DDD6] bg-[#F8FBF9]">
+                  <div className="p-3">
+                    <p className="clinic-section-kicker text-[10px]">
+                      Symptoms (Patient&apos;s Words)
+                    </p>
+                    <p className="mt-1 text-[12.5px] text-[#0F172A]">
+                      {selectedBrief.symptoms}
+                    </p>
+                  </div>
+
+                  {selectedBrief.translatedSymptoms && (
+                    <div className="p-3">
+                      <p className="clinic-section-kicker text-[10px] text-[#15803D]">
+                        Translated English Symptoms
+                      </p>
+                      <p className="mt-1 text-[12.5px] text-[#0F172A]">
+                        {selectedBrief.translatedSymptoms}
+                      </p>
+                    </div>
+                  )}
+
+                  {selectedBrief.doctorBrief && (
+                    <div className="p-3">
+                      <p className="clinic-section-kicker text-[10px]">
+                        Summary Note
+                      </p>
+                      <p className="mt-1 text-[12px] leading-[1.5] text-[#475569]">
+                        {selectedBrief.doctorBrief}
+                      </p>
+                    </div>
                   )}
                 </div>
 
-                <div className="rounded-xl border border-slate-200 p-3">
-                  <p className="font-bold uppercase tracking-wide text-slate-500">
-                    Booked Slot
-                  </p>
-                  <p className="mt-1 font-bold text-slate-900">
-                    {selectedBrief.bookedSlot}
-                  </p>
-                </div>
-              </div>
-
-              {/* Symptoms in Patient's Words (+ optional Phase 7 English translation) */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                    Symptoms (in patient&apos;s words)
-                  </p>
-                  <p className="mt-1 text-sm text-slate-900">
-                    {selectedBrief.symptoms}
-                  </p>
-                </div>
-
-                {selectedBrief.translatedSymptoms && (
-                  <div className="border-t border-slate-200 pt-2">
-                    <p className="text-xs font-bold uppercase tracking-wide text-sky-700">
-                      Translated English Symptoms
-                    </p>
-                    <p className="mt-1 text-sm text-slate-900">
-                      {selectedBrief.translatedSymptoms}
-                    </p>
+                {/* Footer Actions */}
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="clinic-badge border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]">
+                    Demo data · Not a diagnosis
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {selectedBrief.redFlagTriggered &&
+                      !selectedBrief.acknowledged &&
+                      selectedBrief.callId && (
+                        <TactileButton
+                          variant="danger"
+                          size="sm"
+                          loading={acknowledgingId === selectedBrief.callId}
+                          onClick={() =>
+                            void handleAcknowledge(selectedBrief.callId!)
+                          }
+                        >
+                          Acknowledge
+                        </TactileButton>
+                      )}
+                    <TactileButton
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSelectedBriefId(null)}
+                    >
+                      Close
+                    </TactileButton>
                   </div>
-                )}
-
-                {selectedBrief.doctorBrief && (
-                  <div className="border-t border-slate-200 pt-2">
-                    <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                      Summary Note
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-700">
-                      {selectedBrief.doctorBrief}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1">
-                  Demo data. Not a diagnosis.
-                </p>
-                <div className="flex items-center gap-2">
-                  {selectedBrief.redFlagTriggered &&
-                    !selectedBrief.acknowledged &&
-                    selectedBrief.callId && (
-                      <button
-                        type="button"
-                        disabled={acknowledgingId === selectedBrief.callId}
-                        onClick={() =>
-                          void handleAcknowledge(selectedBrief.callId!)
-                        }
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60 transition"
-                      >
-                        Acknowledge Alert
-                      </button>
-                    )}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedBriefId(null)}
-                    className="inline-flex min-h-9 items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
-                  >
-                    Close
-                  </button>
                 </div>
               </div>
-            </div>
+            </motion.div>
           </div>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
     </div>
   );
 }
-
